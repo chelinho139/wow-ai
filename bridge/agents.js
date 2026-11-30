@@ -339,6 +339,94 @@ function contextBlock(text) {
   return `[Context from the WoW AI bridge, not written by the user]\n${text}\n[End of context]\n\n`;
 }
 
+// ---------------------------------------------------------------------------
+// OpenCode
+// ---------------------------------------------------------------------------
+
+// `opencode run --format json` prints one event per line, each carrying the
+// session id: `step_start`, `text` (part.text), `tool_use` (part.tool and
+// part.state) and `step_finish` (part.reason: "stop" ends the turn,
+// "tool-calls" means another step follows). OpenCode keeps its own session
+// store, so the id every event carries resumes the chat with `-s <id>`.
+const OPENCODE_TOOLS = {
+  bash: ['Bash', i => ({ command: i.command })],
+  read: ['Read', i => ({ file_path: i.filePath })],
+  edit: ['Edit', i => ({ file_path: i.filePath })],
+  write: ['Write', i => ({ file_path: i.filePath })],
+  grep: ['Grep', i => ({ pattern: i.pattern })],
+  glob: ['Glob', i => ({ pattern: i.pattern })],
+  webfetch: ['WebFetch', i => ({ url: i.url })],
+  websearch: ['WebSearch', i => ({ query: i.query })],
+  task: ['Agent', i => ({ description: i.description })],
+};
+
+// A tool_use as a progress line plus the Claude-syntax rule that would allow
+// it, if rules can name the tool.
+function opencodeCall(part) {
+  const state = part.state && typeof part.state === 'object' ? part.state : {};
+  const input = state.input && typeof state.input === 'object' ? state.input : {};
+  const spec = OPENCODE_TOOLS[String(part.tool || '')];
+  if (!spec) return { line: String(part.tool || 'tool'), rule: null };
+  const block = { name: spec[0], input: spec[1](input) };
+  return { line: describeToolUse(block), rule: ruleFor({ tool_name: block.name, tool_input: block.input }) };
+}
+
+function opencodeParser() {
+  const text = [];          // text parts in order: the turn's reply
+  const slot = new Map();   // part id -> its index in `text`, so a re-sent part replaces rather than doubles
+  const shown = new Set();  // tool calls already reported (one may be repeated)
+  return {
+    feed(ev) {
+      const out = empty();
+      if (ev.sessionID) out.session = String(ev.sessionID);
+      const part = ev.part && typeof ev.part === 'object' ? ev.part : {};
+      switch (ev.type) {
+        case 'text': {
+          if (typeof part.text !== 'string') break;
+          const id = String(part.id || '');
+          if (id && slot.has(id)) text[slot.get(id)] = part.text;
+          else {
+            if (id) slot.set(id, text.length);
+            text.push(part.text);
+          }
+          break;
+        }
+        case 'tool_use': {
+          const c = opencodeCall(part);
+          const id = String(part.callID || part.id || '');
+          const status = String((part.state && part.state.status) || '');
+          if (status === 'error') {
+            const why = String((part.state && (part.state.output || part.state.error)) || '');
+            if (/permission|denied|rejected|not allowed/i.test(why)) {
+              out.notes.push(`OpenCode was not allowed to: ${c.line}\n${snippet(why)}\n`
+                + 'Raise permissionMode to acceptEdits (the bridge then starts OpenCode with --auto), or allow it in opencode.json ("permission").');
+            }
+            break;
+          }
+          if (id && shown.has(id)) break;
+          if (id) shown.add(id);
+          if (c.line) out.progress.push(c.line);
+          break;
+        }
+        case 'step_finish': {
+          const reason = String(part.reason || '');
+          if (reason === 'stop') out.done = { text: text.join('\n').trim(), error: false };
+          else if (reason && reason !== 'tool-calls') out.notes.push(`OpenCode stopped early: ${reason}`);
+          break;
+        }
+        case 'error': {
+          const e = ev.error && typeof ev.error === 'object' ? ev.error : {};
+          const msg = (e.data && e.data.message) || e.message || 'OpenCode reported an error.';
+          out.done = { text: snippet(msg), error: true };
+          break;
+        }
+        default: break; // step_start, and whatever a newer OpenCode adds
+      }
+      return out;
+    },
+  };
+}
+
 const AGENTS = {
   claude: {
     name: 'Claude',
@@ -476,6 +564,30 @@ const AGENTS = {
     },
     env: env => env, parser: hermesParser,
   },
+  opencode: {
+    name: 'OpenCode', command: 'opencode',
+    install: 'https://opencode.ai/install, then run `opencode` once and connect a provider (OpenCode Go: `/connect`)',
+    windowsPaths: () => [path.join(os.homedir(), '.opencode', 'bin', 'opencode.exe')],
+    posixPaths: () => [path.join(os.homedir(), '.opencode', 'bin', 'opencode')],
+    args({ cfg, resume, images }) {
+      const a = ['run', '--format', 'json'];
+      // OpenCode has no per-rule allowlist on the command line: --auto approves
+      // whatever its own `permission` config doesn't deny. `default` leaves it off.
+      if ((cfg.permissionMode || 'acceptEdits') !== 'default') a.push('--auto');
+      if (cfg.model) a.push('-m', cfg.model);
+      if (resume) a.push('-s', resume);
+      for (const image of images || []) if (!String(image).startsWith('-')) a.push('-f', image);
+      return a.concat(Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []);
+    },
+    input: ({ prompt, system, systemShort, resume, images }) => {
+      const ctx = resume ? systemShort : system;
+      const attached = images && images.length
+        ? `\n\nThe bridge attached ${images.length} screenshot(s) to this run; read them with the Read tool.`
+        : '';
+      return { stdin: (ctx ? contextBlock(ctx) : '') + prompt + attached };
+    },
+    env: env => env, parser: opencodeParser,
+  },
 };
 
 const DEFAULT_AGENT = 'claude';
@@ -600,6 +712,6 @@ function resolveCommand(id, cfg = {}) {
 module.exports = {
   AGENTS, DEFAULT_AGENT, agentIds, normalizeAgent, displayName, agentConfig,
   grokRules, snippet, contextBlock,
-  claudeParser, codexParser, grokParser, agyParser, hermesParser, codexItemLine, grokCall, grokRefusal, shellInner,
+  claudeParser, codexParser, grokParser, agyParser, hermesParser, opencodeParser, codexItemLine, grokCall, grokRefusal, opencodeCall, shellInner,
   resolveCommand, unwrapShim, nativeNextTo,
 };

@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode** (`opencode`) as an agent, next to Claude Code, Codex, Grok, Antigravity and Hermes: the bridge runs `opencode run --format json` in the chat's folder, feeds the prompt on stdin, resumes with `-s <session>` and reads the JSON event stream for progress, the reply and the session id. `permissionMode` maps to `--auto` (on for `acceptEdits` and `bypassPermissions`, off for `default`), with OpenCode's own `permission` rules in `opencode.json` always on top. Works with an OpenCode Go subscription (`agents.opencode.model` = `opencode-go/<model>`). See [docs/AGENTS.md](docs/AGENTS.md).
+- **Shortest Path Forever hand-over:** with that addon installed, a route the agent draws is planned by its router instead of pointed at by our navigator: the layer's stops go over through `ShortestPathForever.API.NavigateRoute` as uiMapIDs with 0-1 coordinates, `kind`s translated to the ones a stop can wear, a loop preserved, and clicking a pin starts the journey there. Our navigator and pins step aside while it guides that journey (and return if the hand-over is refused or it ends), `/wow-ai map stop` ends only the journey we handed over, and `/wow-ai map spf off` keeps the old behaviour. See [docs/MAP.md](docs/MAP.md).
+
 ## [0.5.0] - 2026-11-04
 
 ### Added

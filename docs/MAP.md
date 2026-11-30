@@ -22,6 +22,19 @@ The agent can mark your world map. What it draws are **layers**: a named list of
 - **Navigator:** a small frame with an arrow and the distance in yards to the current stop of the route. It starts on a route as soon as one arrives (unless you are already following another one), advances when you get within 12 yards, and wraps around on loops. Drag it to move it; right-click skips a stop. It shows "no position here" in instances, where the game gives addons no coordinates.
 - **Herb and ore nodes:** with a `WoWAI_Nodes` data addon installed (see below), every herb and ore spawn point of the zone on the world map, filtered to what your skill can gather.
 
+### Shortest Path Forever
+
+With Shortest Path Forever (the Forever routing addon) installed, a route stops being a straight line: a new ordered layer is handed to its router, which plans the walk, flight, boat, tram and portal legs and draws its own arrow, journey tracker and numbered pins. Our navigator steps aside while it holds the route, and our pins do too (Shortest Path draws its own for the same stops), and both come back if the hand-over is refused (combat, or no way there) or the journey ends.
+
+- Only `ShortestPathForever.API` version 2 with `NavigateRoute` is used, so nothing is handed over on an older copy.
+- Points go over as uiMapIDs with 0-1 coordinates; the kinds a stop can wear (`quest` → objective, `turnin`, `trainer`, `vendor`, `dungeon`, `flight` → flightmaster) are translated, and the rest keep a plain pin.
+- Clicking a pin, or `/wow-ai map nav <layer> [n]`, starts the journey at that pin. On an ordered layer the rest follow in order and wrap on a loop; on a loose layer only the clicked pin is handed over.
+- `/wow-ai map stop` ends the journey we handed over (and only ours).
+
+| Command | Does |
+|---|---|
+| `/wow-ai map spf on\|off` | hand new routes to Shortest Path Forever (default on when it is installed) or keep this addon's own navigator |
+
 | Command | Does |
 |---|---|
 | `/wow-ai map` | List layers, navigation and node settings |

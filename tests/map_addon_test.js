@@ -201,6 +201,54 @@ test('herb/ore nodes toggle and follow the gathering skill', () => {
   assert.match(vm.evaluate('WoWAI.GameContext()'), /Professions: Bergbau 50\/75(\n|$)/);
 });
 
+test('a route becomes a Shortest Path Forever journey when it is installed', () => {
+  const vm = newVM();
+  vm.run(`
+    SPF_CALLS = {}
+    ShortestPathForever = { API = { version = 2, minor = 15,
+      NavigateRoute = function(owner, stops, options)
+        local s = {}
+        for i, p in ipairs(stops) do
+          s[i] = p.map .. ":" .. p.x .. "," .. p.y .. ":" .. tostring(p.kind) .. ":" .. tostring(p.title)
+        end
+        SPF_CALLS[#SPF_CALLS + 1] = { owner = owner, loop = options and options.loop, joined = table.concat(s, " | ") }
+        SPF_STOP = 1
+        return true
+      end,
+      CurrentStop = function(owner) return SPF_STOP end,
+      Cancel = function(owner) SPF_STOP = nil; SPF_CANCELLED = owner; return true end } }`);
+  vm.run(`WoWAIMap.Sync(${LAYER})`);
+  // Handed over whole and in order, as uiMapIDs with 0-1 coordinates; our own navigator stays down.
+  assert.equal(vm.evaluate('WoWAIMapDB.nav'), null);
+  assert.equal(vm.num('#SPF_CALLS'), 1);
+  assert.equal(vm.evaluate('SPF_CALLS[1].owner'), 'WoWAI');
+  assert.equal(vm.evaluate('SPF_CALLS[1].loop'), 'true');
+  assert.equal(vm.evaluate('SPF_CALLS[1].joined'),
+    '1432:0.5,0.4:nil:1. Copper Vein | 1432:0.6,0.5:nil:2. Copper Vein | 1432:0.55,0.7:nil:3. Tin Vein');
+  // Shortest Path Forever draws its own numbered pins for the journey: ours stay off the map while it holds it.
+  vm.run('WoWAIMap.Refresh()');
+  assert.deepEqual(shownPins(vm), []);
+  // Asking for a stop starts the journey there, wrapping around the loop.
+  vm.run('SlashCmdList.WOWAIMAP("nav mining 2")');
+  assert.equal(vm.evaluate('SPF_CALLS[2].joined'),
+    '1432:0.6,0.5:nil:2. Copper Vein | 1432:0.55,0.7:nil:3. Tin Vein | 1432:0.5,0.4:nil:1. Copper Vein');
+  // Kinds a stop can wear are translated; a loose layer hands over the clicked pin alone.
+  vm.run(`WoWAIMap.Sync({ epoch = "e1", version = 4, layers = { { name = "quests", title = "Westfall", ordered = false,
+    points = { { 1432, 10, 20, "Talk", "quest" }, { 1432, 30, 40, "Hand in", "turnin" } } } } })`);
+  vm.run('SlashCmdList.WOWAIMAP("nav quests 2")');
+  assert.equal(vm.evaluate('SPF_CALLS[3].joined'), '1432:0.3,0.4:turnin:Hand in');
+  // stop ends the journey we handed over.
+  vm.run('SlashCmdList.WOWAIMAP("stop")');
+  assert.equal(vm.evaluate('SPF_CANCELLED'), 'WoWAI');
+  // With the journey gone, the pins are back on the map.
+  assert.equal(shownPins(vm).length, 2);
+  // spf off keeps the local navigator, even when the route changes.
+  vm.run('SlashCmdList.WOWAIMAP("spf off")');
+  vm.run(`local m = ${LAYER}; m.version = 5; m.layers[1].points[1][4] = "1. Rich Copper"; WoWAIMap.Sync(m)`);
+  assert.equal(vm.num('#SPF_CALLS'), 3);
+  assert.equal(vm.evaluate('WoWAIMapDB.nav.layer'), 'mining');
+});
+
 test('/wow-ai map hide, show, nav and stop', () => {
   const vm = newVM();
   vm.run(`WoWAIMap.Sync(${LAYER})`);

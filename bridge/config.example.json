@@ -61,6 +61,12 @@
       "permissionMode": "acceptEdits",
       "extraArgs": []
     },
+    "opencode": {
+      "path": "",
+      "model": "",
+      "permissionMode": "acceptEdits",
+      "extraArgs": []
+    },
     "grok": {
       "path": "",
       "model": "",
