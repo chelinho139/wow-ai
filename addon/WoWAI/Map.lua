@@ -175,7 +175,8 @@ local function NewPin(size)
 	b:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	b:RegisterForClicks("LeftButtonUp")
 	b:SetScript("OnClick", function(self)
-		if self.info and self.info.layer then M.Navigate(self.info.layer, self.info.index) end
+		if not self.info or not self.info.layer then return end
+		if not M.Handoff(self.info.layer, self.info.index) then M.Navigate(self.info.layer, self.info.index) end
 	end)
 	return b
 end
@@ -278,7 +279,7 @@ function M.Refresh()
 	DrawNodes(mapID, scale)
 	local nav = DB().nav
 	for _, l in ipairs(Layers()) do
-		if not mdb.hidden[l.name] then
+		if not mdb.hidden[l.name] and not M.SPFHolds(l.name) then
 			local prev, first
 			for i, p in ipairs(l.points) do
 				local x, y = Project(p[1], p[2] / 100, p[3] / 100, mapID)
@@ -447,6 +448,7 @@ end
 
 function M.Stop()
 	DB().nav = nil
+	M.CancelHandoff()
 	M.UpdateNavigator()
 	M.Refresh()
 end
@@ -459,6 +461,96 @@ local function LayerKey(l)
 	local parts = { l.title or "", tostring(l.ordered), tostring(l.loop), #(l.points or {}) }
 	for _, p in ipairs(l.points or {}) do parts[#parts + 1] = table.concat({ p[1], p[2], p[3], p[4] }, ",") end
 	return table.concat(parts, ";")
+end
+
+---------------------------------------------------------------------------
+-- Shortest Path Forever: a route becomes a journey there
+---------------------------------------------------------------------------
+
+-- When ShortestPathForever is installed, a layer can become a journey in its router: it plans the walk, flight,
+-- boat, tram and portal legs and draws its own arrow, where our navigator only points straight at the pin. Points
+-- go over as uiMapIDs with 0-1 coordinates; only the kinds a stop can wear are passed on, the rest stay plain.
+local SPF_OWNER = "WoWAI"
+local SPF_STOP_KINDS = {
+	quest = "objective", kill = "objective", loot = "objective", object = "objective",
+	turnin = "turnin", pickup = "pickup", trainer = "trainer", vendor = "vendor",
+	dungeon = "dungeon", flight = "flightmaster",
+}
+local SPF_MAX_STOPS = 64
+
+-- The API of an installed Shortest Path Forever, or nil. Version 2 publishes NavigateRoute; anything older only has
+-- the one-stop Navigate, which would drop a route's later stops, so it is not used.
+local function SPF()
+	local api = _G.ShortestPathForever and ShortestPathForever.API
+	if type(api) ~= "table" or type(api.version) ~= "number" or type(api.NavigateRoute) ~= "function" then
+		return nil
+	end
+	return api
+end
+
+local function SPFStop(l, p)
+	return {
+		map = p[1],
+		x = (tonumber(p[2]) or 0) / 100,
+		y = (tonumber(p[3]) or 0) / 100,
+		title = (type(p[4]) == "string" and p[4] ~= "") and p[4] or l.title,
+		kind = SPF_STOP_KINDS[p[5]],
+	}
+end
+
+-- The layer's stops in order from `index`: a route keeps every stop (the first at the clicked pin), a loose layer
+-- hands over the clicked pin alone.
+local function SPFStops(l, index)
+	local n = #l.points
+	index = math.max(1, math.min(index or 1, n))
+	if not l.ordered then
+		return { SPFStop(l, l.points[index]) }
+	end
+	local stops = {}
+	for k = 0, math.min(n, SPF_MAX_STOPS) - 1 do
+		stops[#stops + 1] = SPFStop(l, l.points[(index + k - 1) % n + 1])
+	end
+	return stops
+end
+
+-- Hand a layer to the router; true when it took the journey. Our navigator steps aside so only one arrow shows.
+function M.Handoff(layer, index)
+	local api = SPF()
+	local l = FindLayer(layer)
+	if not api or not l or #l.points == 0 then return false end
+	local stops = SPFStops(l, index)
+	local ok, accepted, why = pcall(api.NavigateRoute, SPF_OWNER, stops, { loop = l.loop == true })
+	if not ok then
+		Print("Shortest Path Forever: " .. tostring(accepted))
+		return false
+	end
+	if not accepted then
+		Print("Shortest Path Forever did not take the route (" .. tostring(why or "busy") .. ")")
+		return false
+	end
+	mdb.nav = nil
+	mdb.spf = { layer = layer, key = LayerKey(l) }
+	M.UpdateNavigator()
+	Print(string.format("%s: %d stop(s) handed to Shortest Path Forever. /wow-ai map stop ends it.", l.title or layer, #stops))
+	return true
+end
+
+-- Whether Shortest Path Forever is guiding the journey we handed over for this layer. It draws its own numbered pins
+-- for it, so ours would sit on top of them; they come back when that journey ends, is cancelled, or is replaced.
+function M.SPFHolds(layer)
+	local api = SPF()
+	if not api or type(api.CurrentStop) ~= "function" or not (mdb.spf and mdb.spf.layer == layer) then return false end
+	local ok, stop = pcall(api.CurrentStop, SPF_OWNER)
+	return ok and stop ~= nil
+end
+
+-- End the journey we handed over, if it is still ours. Called by /wow-ai map stop, whatever else the map module does.
+function M.CancelHandoff()
+	local api = SPF()
+	mdb.spf = nil
+	if not api or type(api.CurrentStop) ~= "function" or type(api.Cancel) ~= "function" then return end
+	local ok, stop = pcall(api.CurrentStop, SPF_OWNER)
+	if ok and stop then pcall(api.Cancel, SPF_OWNER) end
 end
 
 function M.Sync(m)
@@ -485,7 +577,16 @@ function M.Sync(m)
 		local here = PlayerOnContinent()
 		local free = not mdb.nav or mdb.nav.layer == l.name
 		if l.ordered and #l.points > 0 and free and (not here or ContinentOf(l.points[1][1]) == here) then
-			mdb.nav = { layer = l.name, index = 1 }
+			-- A route the agent just drew goes to Shortest Path Forever when it is installed (unless turned off
+			-- with /wow-ai map spf off): a planned journey instead of a straight line. Our navigator is the fallback.
+			local same = mdb.spf and mdb.spf.layer == l.name and mdb.spf.key == LayerKey(l)
+			if same then
+				-- already handed over: nothing to start
+			elseif mdb.spfAuto == false or not SPF() then
+				mdb.nav = { layer = l.name, index = 1 }
+			elseif not M.Handoff(l.name, 1) then
+				mdb.nav = { layer = l.name, index = 1 }
+			end
 		end
 	end
 	M.UpdateNavigator()
@@ -504,7 +605,12 @@ local function Status()
 	end
 	local n = mdb.nodes
 	Print(string.format("nodes: ore %s, herb %s, filter %s%s", n.ore and "on" or "off", n.herb and "on" or "off", n.filter, WoWAINodes and "" or "  (WoWAI_Nodes data addon not installed)"))
-	Print("commands: /wow-ai map ore|herb [on|off], filter all|skill, show|hide <layer>, nav <layer> [n], next, prev, stop  (/aimap is the same)")
+	if SPF() then
+		Print("routes: Shortest Path Forever " .. (mdb.spfAuto == false and "off (own navigator)" or "on") .. "  (/wow-ai map spf on|off)")
+	else
+		Print("routes: own navigator (Shortest Path Forever not installed)")
+	end
+	Print("commands: /wow-ai map ore|herb [on|off], filter all|skill, show|hide <layer>, nav <layer> [n], next, prev, stop, spf [on|off]  (/aimap is the same)")
 end
 
 function M.Command(msg)
@@ -527,7 +633,15 @@ function M.Command(msg)
 		M.Refresh()
 	elseif cmd == "nav" then
 		local name, idx = rest:match("^(%S+)%s*(%d*)$")
-		M.Navigate(name, tonumber(idx))
+		if not M.Handoff(name, tonumber(idx)) then M.Navigate(name, tonumber(idx)) end
+	elseif cmd == "spf" then
+		if rest == "on" then mdb.spfAuto = nil
+		elseif rest == "off" then mdb.spfAuto = false end
+		if not SPF() then
+			Print("Shortest Path Forever is not installed: routes use our own navigator")
+		else
+			Print("new routes: " .. (mdb.spfAuto == false and "own navigator" or "planned by Shortest Path Forever"))
+		end
 	elseif cmd == "next" then M.Step(1)
 	elseif cmd == "prev" then M.Step(-1)
 	elseif cmd == "stop" then M.Stop()

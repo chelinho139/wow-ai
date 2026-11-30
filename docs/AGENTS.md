@@ -1,6 +1,6 @@
 # Agents
 
-The bridge can drive three coding agents: Claude Code, OpenAI Codex and xAI's Grok Build. This page is the reference for each: what to install, how the bridge starts it, what its permission settings mean, and what it cannot do. The code is `bridge/agents.js`, one entry per agent; `bridge.js` only knows the interface (build the arguments, hand over the prompt, read the stream).
+The bridge can drive six coding agents: Claude Code, OpenAI Codex, xAI's Grok Build, Google's Antigravity CLI, Hermes Agent and OpenCode. This page is the reference for each: what to install, how the bridge starts it, what its permission settings mean, and what it cannot do. The code is `bridge/agents.js`, one entry per agent; `bridge.js` only knows the interface (build the arguments, hand over the prompt, read the stream).
 
 ## Choosing one
 
@@ -10,7 +10,7 @@ The bridge can drive three coding agents: Claude Code, OpenAI Codex and xAI's Gr
 - A session belongs to the agent (and the folder) that made it. A chat that changes agent starts a fresh session with the new one; the transcript in the window stays.
 - The bridge's banner lists every agent with the executable it found, or what to install. A chat whose agent is missing gets a reply saying so instead of a hang.
 
-All of them run headless on the bridge PC, so log in once by hand in a terminal there (`claude`, `codex`, `grok login`, `agy`, `hermes setup`); the bridge reuses the cached login.
+All of them run headless on the bridge PC, so log in once by hand in a terminal there (`claude`, `codex`, `grok login`, `agy`, `hermes setup`, `opencode`); the bridge reuses the cached login.
 
 ## The shared vocabulary
 
@@ -69,6 +69,16 @@ Codex also checks `CODEX_BIN` before searching `PATH`, so a newer launcher can o
 - **Command line:** `hermes chat --query-file - -Q --in <folder> --source tool [--resume <id>] [-m <model>] [--image <path>]`; the prompt is sent on stdin. Hermes writes plain reply text to stdout and `session_id: <id>` to stderr.
 - **Permissions:** `acceptEdits` is the default. `bypassPermissions` falls back to default; the bridge never passes `--yolo` and appends a note to the reply.
 - **Images and context:** the first image is passed with `--image`; additional paths are included in the prompt. The context block goes at the top of the prompt.
+
+## OpenCode
+
+- **Install:** [opencode.ai/install](https://opencode.ai/install), then run `opencode` once and connect a provider. For [OpenCode Go](https://opencode.ai/docs/go), `/connect` → **OpenCode Go** → paste the key; the model ids are `opencode-go/<model>`. On Linux the installer puts the binary in `~/.opencode/bin/opencode`.
+- **Command line:** `opencode run --format json [--auto] [-m <model>] [-s <session>] [-f <image>]`; the prompt is sent on stdin, and the chat's folder is the process cwd (`--dir` is not needed). `--format json` prints one event per line: `step_start`, `text`, `tool_use`, `step_finish`.
+- **Permissions:** OpenCode has no per-rule allowlist on its command line, so `permissionMode` maps to one switch: `acceptEdits` (the default) and `bypassPermissions` add `--auto`, which approves everything OpenCode's own `permission` config in `opencode.json` doesn't deny; `default` leaves `--auto` off, and a headless run then refuses whatever it would have asked about. `allowedTools` and `deniedTools` are ignored here: put `"permission": { "bash": { "rm *": "deny" } }` (or the other rule shapes) in `opencode.json` instead. A refused tool arrives as a `tool_use` whose `state.status` is `error`; the bridge quotes it in the reply and names the mode to raise.
+- **Session:** the `sessionID` on every event; later runs pass `-s <id>`. OpenCode keeps sessions in its own database, so they survive bridge restarts, and a session is per folder: the bridge starts a new one when a chat changes folder (as for every agent).
+- **Progress:** each `tool_use` becomes one line by its tool (`bash` → `$ command`, `read` → `read file.lua`, `edit`/`write` → `edit file.lua`, `grep`, `glob`, `webfetch`, `websearch`, `task` → `agent: …`; anything else by name). Each text part is part of the reply, joined in order: OpenCode may print a sentence before calling a tool and the answer after it.
+- **Context:** no system-prompt flag, so the game context and primer ride at the top of the prompt in the bridge's context block, in full for a new session and as the short context lines on a resumed one. OpenCode also reads `AGENTS.md` (and its own `.opencode/` config) in the chat's folder.
+- **Cost:** every `opencode run` sends OpenCode's own system prompt and tool schemas before the bridge's prompt (59.8k input tokens on a fresh DeepSeek V4.1 Flash run, measured 2026-11-29), which the bridge cannot trim from the outside. The plan's allowance covers it; a lean `--agent` in `opencode.json` is the lever if the 5-hour window runs out.
 
 ## Known limits
 

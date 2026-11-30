@@ -14,7 +14,7 @@ const A = require('../bridge/agents');
 const SYS = 'The user is talking to you from inside World of Warcraft';
 
 test('agent ids, display names and the legacy Claude config keys', () => {
-  assert.deepEqual(A.agentIds(), ['claude', 'codex', 'grok', 'agy', 'hermes']);
+  assert.deepEqual(A.agentIds(), ['claude', 'codex', 'grok', 'agy', 'hermes', 'opencode']);
   assert.equal(A.normalizeAgent(' Codex '), 'codex');
   assert.equal(A.normalizeAgent('gemini'), null);
   assert.equal(A.normalizeAgent(''), null);
@@ -361,3 +361,54 @@ test('resolveCommand: a configured script runs with this node, an npm .cmd shim 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('OpenCode: run --format json, --auto from permissionMode, -s to resume, prompt on stdin; the turn is the text between step_finish reasons', () => {
+  const model = 'opencode-go/deepseek-v4.1-flash';
+  const args = A.AGENTS.opencode.args({ cfg: { permissionMode: 'acceptEdits', model }, resume: '', cwd: '/p' });
+  assert.deepEqual(args, ['run', '--format', 'json', '--auto', '-m', model]);
+  // default leaves --auto off, so OpenCode's own permission rules decide; a resume is the session id it printed.
+  assert.deepEqual(A.AGENTS.opencode.args({ cfg: { permissionMode: 'default' }, resume: 'ses_1', cwd: '/p' }),
+    ['run', '--format', 'json', '-s', 'ses_1']);
+  const imgs = A.AGENTS.opencode.args({ cfg: {}, resume: '', cwd: '/p', images: ['/tmp/a.png', '--evil'] });
+  assert.deepEqual(imgs.slice(-2), ['-f', '/tmp/a.png']);
+  const extra = A.AGENTS.opencode.args({ cfg: { extraArgs: ['--agent', 'build'] }, resume: '', cwd: '/p' });
+  assert.deepEqual(extra.slice(-2), ['--agent', 'build']);
+  // No system-prompt flag: the context rides at the top of stdin, full on a new session, short on a resumed one.
+  const fresh = A.AGENTS.opencode.input({ prompt: 'hi', system: 'FULL', systemShort: 'SHORT', resume: '' });
+  assert.equal(fresh.stdin, A.contextBlock('FULL') + 'hi');
+  assert.equal(A.AGENTS.opencode.input({ prompt: 'hi', system: 'FULL', systemShort: 'SHORT', resume: 's' }).stdin, A.contextBlock('SHORT') + 'hi');
+  assert.match(A.AGENTS.opencode.input({ prompt: 'hi', system: '', systemShort: '', resume: '', images: ['/tmp/a.png'] }).stdin, /1 screenshot/);
+
+  const p = A.opencodeParser();
+  const events = fs.readFileSync(path.join(__dirname, 'fixtures/agents/opencode-tools.jsonl'), 'utf8')
+    .trim().split(/\r?\n/).map(JSON.parse);
+  const progress = [];
+  let session = '';
+  let done = null;
+  const notes = [];
+  for (const ev of events) {
+    const r = p.feed(ev);
+    progress.push(...r.progress);
+    notes.push(...r.notes);
+    if (r.session) session = r.session;
+    if (r.done) done = r.done;
+  }
+  assert.equal(session, 'ses_fixture');
+  // A tool call is one line; the text before it is not progress noise, it is part of the reply.
+  assert.deepEqual(progress, ['$ ls /tmp/opencode']);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(done, { text: 'Let me look at the folder.\nTwo entries:\n```\nembed.log\nspf\n```', error: false });
+  // A part re-sent with more text replaces its earlier copy instead of appearing twice.
+  const p2 = A.opencodeParser();
+  p2.feed({ type: 'text', sessionID: 's', part: { id: 'prt_a', type: 'text', text: 'Hel' } });
+  p2.feed({ type: 'text', sessionID: 's', part: { id: 'prt_a', type: 'text', text: 'Hello' } });
+  assert.deepEqual(p2.feed({ type: 'step_finish', sessionID: 's', part: { reason: 'stop' } }).done, { text: 'Hello', error: false });
+  // A refused tool is quoted, and does not become progress.
+  const denied = A.opencodeParser().feed({ type: 'tool_use', sessionID: 's', part: { tool: 'bash', callID: 'c', state: { status: 'error', input: { command: 'rm x' }, output: 'Permission denied by policy' } } });
+  assert.deepEqual(denied.progress, []);
+  assert.match(denied.notes[0], /not allowed to: \$ rm x/);
+  // An error event ends the turn as an error rather than leaving the bridge without a reply.
+  const err = A.opencodeParser().feed({ type: 'error', sessionID: 's', error: { data: { message: 'model not found' } } });
+  assert.deepEqual(err.done, { text: 'model not found', error: true });
+});
+

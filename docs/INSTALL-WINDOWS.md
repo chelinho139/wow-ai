@@ -16,6 +16,7 @@ A start-to-finish walkthrough for a fresh Windows machine, ending with the `wow-
 | · Grok Build | `grok --version` prints a version | `irm https://x.ai/cli/install.ps1 \| iex` in PowerShell (or `npm install -g @xai-official/grok`), then `grok login`; needs a SuperGrok or X Premium+ subscription |
 | · Antigravity | `agy --version` prints a version | Google's Antigravity CLI installer (the bridge also looks in `%LocalAppData%\agy\bin`), then run `agy` once and log in |
 | · Hermes Agent | `hermes --version` prints a version | Hermes Agent installer, then `hermes setup` once |
+| · OpenCode | `opencode --version` prints a version | [opencode.ai/install](https://opencode.ai/install), then run `opencode` once and connect a provider |
 
 Open a new terminal after installing Node or Git so the `PATH` change is picked up. Any terminal works: Windows Terminal, PowerShell, cmd, or Git Bash.
 

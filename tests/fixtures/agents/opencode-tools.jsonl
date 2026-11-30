@@ -1,0 +1,7 @@
+{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start","id":"prt_1"}}
+{"type":"text","sessionID":"ses_fixture","part":{"type":"text","id":"prt_2","text":"Let me look at the folder."}}
+{"type":"tool_use","sessionID":"ses_fixture","part":{"type":"tool","tool":"bash","callID":"call_1","state":{"status":"completed","input":{"command":"ls /tmp/opencode"},"output":"embed.log\nspf\n","metadata":{"exit":0},"title":"ls /tmp/opencode"}}}
+{"type":"step_finish","sessionID":"ses_fixture","part":{"type":"step-finish","id":"prt_3","reason":"tool-calls","tokens":{"input":59758,"output":43},"cost":0.009018876}}
+{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start","id":"prt_4"}}
+{"type":"text","sessionID":"ses_fixture","part":{"type":"text","id":"prt_5","text":"Two entries:\n```\nembed.log\nspf\n```"}}
+{"type":"step_finish","sessionID":"ses_fixture","part":{"type":"step-finish","id":"prt_6","reason":"stop","tokens":{"input":260,"output":62},"cost":0.00026892}}
