@@ -192,6 +192,7 @@ local function AnyPending()
 end
 
 local function InitDB()
+	local upgraded = WoWAIDB ~= nil -- saved data from an earlier version
 	WoWAIDB = WoWAIDB or {}
 	db = WoWAIDB
 	db.settings = db.settings or {}
@@ -199,6 +200,13 @@ local function InitDB()
 	if s.autoRefresh == nil then s.autoRefresh = true end
 	if s.signal == nil then s.signal = true end
 	if s.context == nil then s.context = true end -- tell the agent about the character, zone, etc.
+	-- /r to the agent used to be always on and is opt-in now (see HookReplyCommand).
+	-- An install from before is told once, with its next reply: there /r is a
+	-- whisper to a player again, and the line typed after it was meant for the agent.
+	if s.replyHook == nil then
+		s.replyHook = false
+		s.replyNotice = upgraded or nil
+	end
 	-- How much of each reply to print in the game chat. "summary" (the agent's
 	-- closing TL;DR lines) replaced "full" as the default; an install that still
 	-- has the old default saved moves over once, any other choice is kept.
@@ -1985,7 +1993,7 @@ function WoWAI.Render()
 			elseif not WoWAI.IsConnected() then
 				Place("system", "Not connected to the bridge. Start it (npm start in the wow-ai folder, or wow-ai in your project), then click Connect below.", "", true)
 			else
-				Place("system", "Click the box below and type to start. Shift-click an item, spell or quest to link it into your message. /wow-ai help lists the commands; /ai <text> and /r work from the game chat too.", "", true)
+				Place("system", "Click the box below and type to start. Shift-click an item, spell or quest to link it into your message. /wow-ai help lists the commands; /ai <text> works from the game chat too.", "", true)
 			end
 		end
 		for i = n + 1, #ui.bubbles do
@@ -2172,6 +2180,10 @@ function WoWAI.Notify(chat, text, agent, summary)
 	run.lastMessenger = "agent"
 	run.lastReplyChat = chat.id
 	EchoToChat(chat, text, agent, summary)
+	if db.settings.replyNotice then
+		db.settings.replyNotice = nil
+		print("|cff66ccff[WoW AI]|r /r no longer answers the agent: it is the game's whisper reply again. Click [reply] or type /ai <text>. \"/wow-ai reply on\" brings it back, but it blocks /tar and battleground chat.")
+	end
 	if ui.frame and ui.frame:IsShown() and db.activeChat == chat.id then return end
 	if UIErrorsFrame then
 		UIErrorsFrame:AddMessage(ReplyAgentName(chat, agent) .. " replied in " .. Display(chat.name), 0.5, 0.8, 1, 1)
@@ -2190,7 +2202,8 @@ end
 -- from it. Out in the world that goes unnoticed, but protected slash commands
 -- (/tar, /focus, /cast) are then forbidden, and inside battlegrounds the client
 -- blocks SendChatMessage itself, so /s, /i and /raid all fail. Taint can't be
--- undone by putting the originals back, so turning it off takes a /reload.
+-- undone by putting the originals back: "reply off" gives /r back to whispers
+-- at once, and the box is the game's own again after a /reload.
 local AGENT_R, AGENT_G, AGENT_B = 0.49, 0.78, 1.0
 
 local function PaintAgentHeader(eb, chat)
@@ -2235,7 +2248,8 @@ local function HookReplyCommand()
 					self.agentTarget = nil
 					return origProcess(self, msg, index, send, ...)
 				end
-				if not (db and run.lastMessenger == "agent") then
+				if not (db and db.settings.replyHook and run.lastMessenger == "agent") then
+					self.agentTarget = nil
 					return origProcess(self, msg, index, send, ...)
 				end
 				local chat = FindChat(run.lastReplyChat) or ActiveChat()
@@ -2818,7 +2832,7 @@ local HELP = table.concat({
 	"/wow-ai mini                   collapse to the small bar (click the bar to expand)",
 	"/wow-ai hide                   hide the window completely",
 	"/ai <text>                         send <text> to the current chat straight from the game chat box (/wow-ai <text> too). A message that starts with a command word is still sent when the rest of the line doesn't fit that command",
-	"/wow-ai reply on|off           /r replies to the agent when it was the last to message you (off by default: it breaks /tar and battleground chat; off needs a /reload)",
+	"/wow-ai reply on|off           /r replies to the agent when it was the last to message you (off by default: while on, /tar and battleground chat are blocked, until off and a /reload)",
 	"/wow-ai echo summary|full|short|off|<chars>   how much of each reply to print in the game chat (summary = the agent's closing TL;DR lines)",
 	"/wow-ai longchat on|off        let the game chat box take 4000 characters (for long /ai messages)",
 	"/wow-ai new [name]             start a new chat (its own agent session, like a new terminal)",
@@ -3024,20 +3038,24 @@ SlashCmdList["WOWAI"] = function(msg)
 		AddHistory(c, "system", "game chat box limit: " .. (s.longchat and "4000 characters (fine for /ai; real chat over 255 may be rejected by the server)" or "255 (default)"))
 		WoWAI.Render()
 	elseif cmd == "reply" then
+		rest = rest:lower()
 		if rest == "on" then
 			s.replyHook = true
+			s.replyNotice = nil
 			HookReplyCommand()
 		elseif rest == "off" then
 			s.replyHook = false
 		end
 		local hooked = ChatFrame1EditBox and ChatFrame1EditBox.agentReplyHooked
-		local msg = "/r to the agent is " .. (s.replyHook and "on" or "off")
+		local note = "/r to the agent is " .. (s.replyHook and "on" or "off")
 		if s.replyHook then
-			msg = msg .. " (protected commands like /tar and all chat inside battlegrounds are blocked while it is on)"
+			note = note .. ". While it is on, protected commands typed in chat (/tar, /focus, /cast) and all chat inside battlegrounds are blocked. /wow-ai reply off, then /reload, undoes it."
 		elseif hooked then
-			msg = msg .. " after the next /reload (until then the chat box stays hooked)"
+			note = note .. ": /r is the whisper reply again. /reload to unblock /tar and battleground chat; the chat box stays hooked until then."
+		else
+			note = note .. ". /wow-ai reply on turns it on, but then protected commands typed in chat (/tar, /focus, /cast) and all chat inside battlegrounds are blocked."
 		end
-		AddHistory(c, "system", msg)
+		AddHistory(c, "system", note)
 		WoWAI.Render()
 	elseif cmd == "signal" then
 		if rest == "on" then s.signal = true elseif rest == "off" then s.signal = false end
