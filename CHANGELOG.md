@@ -11,6 +11,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - The byte cap on the game context cut at a byte, so it could halve the last quest id or a multibyte character (an accented guild or zone name) and send invalid UTF-8. The context is now kept line by line in its existing order: the first line that cannot fit, and every line after it, is dropped, except that the quest log and professions are cut after their last complete entry instead. The format of the context is unchanged.
+- Text in non-Latin scripts was cut through the middle of a letter. The automatic chat title capitalized its first byte, which the client's `string.upper` garbles when it belongs to a multibyte letter (a Russian first message gave "□де у меня"); now the whole first letter is capitalized, which the client handles ("где" gives "ГДЕ"). Chat titles and names keep 24 characters instead of 24 bytes, and link tooltips and the `/wow-ai echo short` preview are cut on a whole character.
 
 ## [0.5.1] - 2026-12-06
 
@@ -46,7 +47,6 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Windows: the capture skips a game running from a different client folder than `addonDir`. Retail's exe is also `Wow.exe`, and the capture stayed attached to the first window it found.
 - Codex, Claude or Grok installed with `npm install -g` on Windows were not found behind npm's `.cmd` launchers: current npm shims mention `node.exe` before the program, and the bridge took the first path it saw. It now takes the launcher whatever its name (`.js`, `.exe` or a bare script), and honours `agents.<id>.path` pointing at a `.cmd` or `.bat`.
 - Professions in the game context were always empty on Forever: the client only has `C_SkillInfo` (one table per skill line), not the classic `GetNumSkillLines`/`GetSkillLineInfo` globals, which stay as fallback. Child lines that repeat their parent are skipped.
-- Text in non-Latin scripts was cut through the middle of a letter. The automatic chat title capitalized its first byte, which the client's `string.upper` garbles when it belongs to a multibyte letter (a Russian first message gave "□де у меня"); now the whole first letter is capitalized, which the client handles ("где" gives "ГДЕ"). Chat titles and names keep 24 characters instead of 24 bytes, and link tooltips and the `/wow-ai echo short` preview are cut on a whole character.
 
 ## [0.4.0] - 2026-09-24
 

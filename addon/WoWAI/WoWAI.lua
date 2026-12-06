@@ -85,8 +85,9 @@ local function Trim(s)
 	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
--- Text the player sees is cut on whole UTF-8 characters: a cut through a
--- multibyte letter shows as a broken glyph in the window and the game chat.
+-- Text is cut on whole UTF-8 characters: a cut through a multibyte letter shows
+-- as a broken glyph in the window and the game chat, and reaches the agent as
+-- invalid UTF-8.
 
 -- The first n characters of s.
 local function Utf8Head(s, n)
@@ -111,6 +112,7 @@ local function Utf8CutBytes(s, n)
 	end
 	return s:sub(1, n)
 end
+WoWAI.Utf8CutBytes = Utf8CutBytes -- for the tests
 
 local function FmtDur(sec)
 	sec = math.floor(sec or 0)
@@ -997,18 +999,6 @@ local function Money(copper)
 	return c .. "c"
 end
 
--- The first max bytes of s, backing off so a multibyte UTF-8 character is never split.
-function WoWAI.CutUtf8(s, max)
-	if #s <= max then return s end
-	local cut = max
-	while cut > 0 do
-		local b = s:byte(cut + 1)
-		if b < 0x80 or b >= 0xC0 then break end -- the next byte starts a character
-		cut = cut - 1
-	end
-	return s:sub(1, cut)
-end
-
 -- Join the context lines (most important first) into at most CONTEXT_MAX bytes.
 -- When they are over it, the lines with a brief form (brief[i]: the talents as
 -- tree totals) take that first, which often is enough.
@@ -1040,7 +1030,7 @@ local function FitContext(lines, lists, brief)
 			if cut then
 				table.insert(out, line:sub(1, cut))
 			elseif #out == 0 then
-				table.insert(out, WoWAI.CutUtf8(line, room))
+				table.insert(out, Utf8CutBytes(line, room))
 			end
 			break
 		end

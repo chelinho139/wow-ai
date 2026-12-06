@@ -293,7 +293,7 @@ test('multibyte names are never split by the byte cap', () => {
   const vm = newVM();
   for (const [esc, width] of [['\\195\\169', 2], ['\\226\\130\\172', 3], ['\\240\\159\\144\\137', 4]]) {
     for (let max = 1; max <= width * 3; max++) {
-      const kept = vm.num(`#WoWAI.CutUtf8("a" .. string.rep("${esc}", 3), ${max})`);
+      const kept = vm.num(`#WoWAI.Utf8CutBytes("a" .. string.rep("${esc}", 3), ${max})`);
       assert.equal(kept, 1 + Math.floor((max - 1) / width) * width, `${width}-byte character, max ${max}`);
     }
   }
