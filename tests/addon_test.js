@@ -124,6 +124,48 @@ test('hello goes out on the strip after login', () => {
   assert.equal(recs[0].session, vm.evaluate('WoWAIDB.session'));
 });
 
+test('trait talents (the Forever talent tree) replace the classic talent tabs in the context', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run(`
+    local nodes = {
+      [11] = { ranksPurchased = 3, activeRank = 3, maxRanks = 5, posX = 2, posY = 1, groupIDs = { 2 }, activeEntry = { entryID = 111 } },
+      [10] = { ranksPurchased = 5, activeRank = 5, maxRanks = 5, posX = 1, posY = 1, groupIDs = { 2 }, activeEntry = { entryID = 110 } },
+      [12] = { ranksPurchased = 1, activeRank = 1, maxRanks = 1, posX = 1, posY = 0, groupIDs = { 1 }, activeEntry = { entryID = 112 } },
+      [13] = { ranksPurchased = 0, activeRank = 0, maxRanks = 3, posX = 1, posY = 2, groupIDs = { 2 } },
+      [14] = { ranksPurchased = 0, activeRank = 1, maxRanks = 1, posX = 0, posY = 0, groupIDs = { 1 }, activeEntry = { entryID = 114 } },
+    }
+    local spells = { [110] = "Improved Frostbolt", [112] = "Arcane Subtlety", [114] = "Granted" }
+    C_ClassTalents = { GetActiveConfigID = function() return 7 end }
+    C_Traits = {
+      GetConfigInfo = function(id) return { ID = id, treeIDs = { 50 } } end,
+      GetGroupDisplayInfoByTreeID = function() return {
+        { groupID = 2, displayName = "Frost", orderIndex = 2 },
+        { groupID = 1, displayName = "Arcane", orderIndex = 0 },
+        { groupID = 3, displayName = "Fire", orderIndex = 1 },
+      } end,
+      GetTreeNodes = function() return { 10, 11, 12, 13, 14 } end,
+      GetNodeInfo = function(configID, nodeID) return nodes[nodeID] end,
+      GetEntryInfo = function(configID, entryID) return { definitionID = entryID + 1000 } end,
+      GetDefinitionInfo = function(defID) if defID == 1111 then return { overrideName = "Ice Shards" } end return { spellID = defID - 1000 } end,
+    }
+    C_Spell = { GetSpellName = function(id) return spells[id] end }`);
+  assert.equal(vm.evaluate('WoWAI.TraitTalents()'),
+    'Arcane 1 (Arcane Subtlety 1/1) / Fire 0 / Frost 8 (Improved Frostbolt 5/5, Ice Shards 3/5)',
+    'trees in their order, points bought (granted ranks are not points), talents top to bottom');
+  assert.ok(vm.evaluate('WoWAI.GameContext()').includes('\nTalents: Arcane 1 (Arcane Subtlety 1/1) / Fire 0 / Frost 8 '));
+  vm.run('C_Traits.GetConfigInfo = function() end');
+  assert.equal(vm.evaluate('WoWAI.TraitTalents()'), null, 'no config: the classic tabs are used');
+  assert.ok(vm.evaluate('WoWAI.GameContext()').includes('\nTalents: Beast Mastery 10 / Marksmanship 5 / Survival 0\n'));
+});
+
+test('an empty realm name (the Forever client) leaves "on <realm>" out of the character line', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('GetRealmName = function() return "" end');
+  assert.ok(vm.evaluate('WoWAI.GameContext()').includes('\nCharacter: Testchar, level 23 '));
+});
+
 test('outbound records replace field separators inside user text', () => {
   const vm = newVM();
   login(vm);
@@ -840,4 +882,113 @@ test('reload mode writes the outbox for the bridge instead of drawing the strip'
   assert.equal(vm.evaluate('WoWAIDB.outbox.text'), Buffer.from('via reload').toString('hex'));
   assert.equal(Buffer.from(vm.evaluate('WoWAIDB.outbox.allow'), 'hex').toString('utf8'), 'WebSearch\x1fBash(git:*)');
   assert.equal(decodeStrip(vm), null);
+});
+
+test('/r to the agent is opt-in: the chat box is left alone until "reply on"', () => {
+  const vm = newVM();
+  // A chat edit box with the methods the hook replaces; remember the originals.
+  vm.run(`
+    ChatFrame1EditBox = CreateFrame("EditBox", "ChatFrame1EditBox")
+    for _, m in ipairs({ "ProcessChatType", "SendMessage", "SendText", "UpdateHeader", "ClearChat" }) do
+      ChatFrame1EditBox[m] = function() end
+    end
+    ORIG = {}
+    for _, m in ipairs({ "ProcessChatType", "SendMessage", "SendText" }) do ORIG[m] = ChatFrame1EditBox[m] end`);
+  const untouched = () => vm.evaluate('ORIG.ProcessChatType == ChatFrame1EditBox.ProcessChatType and ORIG.SendMessage == ChatFrame1EditBox.SendMessage and ORIG.SendText == ChatFrame1EditBox.SendText');
+  login(vm);
+  // Replacing these methods taints everything sent from the box (#29), so by default they stay the game's.
+  assert.equal(untouched(), 'true', 'no hook by default');
+  assert.equal(vm.evaluate('ChatFrame1EditBox.agentReplyHooked'), null);
+  vm.run('SlashCmdList.WOWAI("reply on")');
+  assert.equal(vm.evaluate('WoWAIDB.settings.replyHook'), 'true');
+  assert.equal(untouched(), 'false', 'hooked right away');
+  assert.equal(vm.evaluate('ChatFrame1EditBox.agentReplyHooked'), 'true');
+  // Off is saved, but the methods can't be handed back untainted: it takes a reload.
+  vm.run('SlashCmdList.WOWAI("reply off")');
+  assert.equal(vm.evaluate('WoWAIDB.settings.replyHook'), 'false');
+  assert.ok(vm.evaluate('WoWAIDB.chats[1].history[#WoWAIDB.chats[1].history].text').includes('/reload'), 'says a reload is needed');
+  // "/ai reply to her nicely" is a message, not the command.
+  connect(vm);
+  vm.run('SlashCmdList.WOWAI("reply to her nicely")');
+  assert.equal(vm.evaluate('WoWAIDB.settings.replyHook'), 'false');
+  assert.ok(stripRecords(vm).find(r => r.text === 'reply to her nicely'), 'sent to the agent');
+});
+
+// A chat edit box as the game has it, counting the /r lines that reach the game's own handler.
+const CHAT_BOX = `
+  ChatFrame1EditBox = CreateFrame("EditBox", "ChatFrame1EditBox")
+  for _, m in ipairs({ "SendMessage", "SendText", "UpdateHeader", "ClearChat" }) do
+    ChatFrame1EditBox[m] = function() end
+  end
+  WHISPER_REPLIES = 0
+  ChatFrame1EditBox.ProcessChatType = function(self, msg, index) if index == "REPLY" then WHISPER_REPLIES = WHISPER_REPLIES + 1 end end`;
+
+// The agent answers the message that is waiting, which makes it the last to message the player.
+function agentAnswers(vm, text) {
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  const id = vm.num('WoWAIDB.chats[1].pendingId');
+  nextSlot(vm, `{ now = time(), cwd = "", replies = { { chat = "${chatId}", id = ${id}, status = "done", text = "${text}", agent = "claude" } } }`);
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null, 'the reply arrived');
+}
+
+function agentReplies(vm, text) {
+  vm.run('WoWAI.Send("hi")');
+  agentAnswers(vm, text);
+}
+
+test('"reply off" hands /r back to whispers at once, though the box stays hooked until a reload', () => {
+  const vm = newVM();
+  vm.run(CHAT_BOX);
+  login(vm);
+  connect(vm);
+  vm.run('SlashCmdList.WOWAI("reply ON")');
+  assert.equal(vm.evaluate('WoWAIDB.settings.replyHook'), 'true', 'on in any case');
+  agentReplies(vm, 'First answer');
+  // "/r thanks" + Enter: the agent was the last to message, so it gets the line.
+  vm.run('ChatFrame1EditBox:ProcessChatType("thanks", "REPLY", 1)');
+  assert.equal(vm.evaluate('WHISPER_REPLIES'), '0');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].history[#WoWAIDB.chats[1].history].text'), 'thanks', 'the agent got the line');
+  agentAnswers(vm, 'Second answer');
+  vm.run('SlashCmdList.WOWAI("reply off")');
+  assert.equal(vm.evaluate('ChatFrame1EditBox.agentReplyHooked'), 'true', 'still hooked: the taint lasts until a reload');
+  const lines = vm.num('#WoWAIDB.chats[1].history');
+  vm.run('ChatFrame1EditBox:ProcessChatType("thanks again", "REPLY", 1)');
+  assert.equal(vm.evaluate('WHISPER_REPLIES'), '1', 'the game handles /r again');
+  assert.equal(vm.num('#WoWAIDB.chats[1].history'), lines, 'nothing more went to the agent');
+});
+
+test('an install from before /r became opt-in is told once, with its next reply; a new install is not', () => {
+  const NOTICE = '/r no longer answers the agent';
+  const prints = (vm) => vm.evaluate('table.concat(STUB.prints, "\\n")');
+
+  const upgraded = newVM();
+  upgraded.run('WoWAIDB = { settings = { echo = "summary", echoV2 = true } }'); // saved data, no replyHook yet
+  upgraded.run(CHAT_BOX);
+  login(upgraded);
+  connect(upgraded);
+  assert.equal(upgraded.evaluate('WoWAIDB.settings.replyHook'), 'false', 'off after the upgrade');
+  assert.equal(upgraded.evaluate('ChatFrame1EditBox.agentReplyHooked'), null, 'and the chat box is left to the game');
+  assert.ok(!prints(upgraded).includes(NOTICE), 'not at login, where it would scroll away');
+  agentReplies(upgraded, 'First answer');
+  assert.ok(prints(upgraded).includes(NOTICE), 'told with the first reply: ' + prints(upgraded));
+  upgraded.run('STUB.prints = {}');
+  agentReplies(upgraded, 'Second answer');
+  assert.ok(!prints(upgraded).includes(NOTICE), 'only once');
+
+  const fresh = newVM();
+  login(fresh);
+  connect(fresh);
+  assert.equal(fresh.evaluate('WoWAIDB.settings.replyHook'), 'false');
+  agentReplies(fresh, 'First answer');
+  assert.ok(!prints(fresh).includes(NOTICE), 'a new install never had /r to the agent');
+
+  // Turning it on before the first reply answers the notice.
+  const optedIn = newVM();
+  optedIn.run('WoWAIDB = { settings = {} }');
+  login(optedIn);
+  connect(optedIn);
+  optedIn.run('SlashCmdList.WOWAI("reply on")');
+  agentReplies(optedIn, 'First answer');
+  assert.ok(!prints(optedIn).includes(NOTICE), 'no notice once /r is back on');
 });
