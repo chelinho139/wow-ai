@@ -223,6 +223,7 @@ local function AnyPending()
 end
 
 local function InitDB()
+	local upgraded = WoWAIDB ~= nil -- saved data from an earlier version
 	WoWAIDB = WoWAIDB or {}
 	db = WoWAIDB
 	db.settings = db.settings or {}
@@ -230,6 +231,13 @@ local function InitDB()
 	if s.autoRefresh == nil then s.autoRefresh = true end
 	if s.signal == nil then s.signal = true end
 	if s.context == nil then s.context = true end -- tell the agent about the character, zone, etc.
+	-- /r to the agent used to be always on and is opt-in now (see HookReplyCommand).
+	-- An install from before is told once, with its next reply: there /r is a
+	-- whisper to a player again, and the line typed after it was meant for the agent.
+	if s.replyHook == nil then
+		s.replyHook = false
+		s.replyNotice = upgraded or nil
+	end
 	-- How much of each reply to print in the game chat. "summary" (the agent's
 	-- closing TL;DR lines) replaced "full" as the default; an install that still
 	-- has the old default saved moves over once, any other choice is kept.
@@ -967,7 +975,10 @@ end
 -- are meaningless markup to the agent; their tooltips are what the player sees).
 -- Every game API here is optional: whatever the client lacks is left out.
 
-local CONTEXT_MAX = 900 -- bytes of context per record; the strip has ~3.2 KB for everything
+-- Bytes of context per record; the strip has ~3.2 KB for everything. 1400 holds a
+-- full talent tree and quest log; a message too long to share the strip with it
+-- goes without, and the context follows with a later one.
+local CONTEXT_MAX = 1400
 local LINK_LINES_MAX = 30 -- tooltip lines kept per link
 local LINK_BYTES_MAX = 900 -- bytes kept per link
 
@@ -984,6 +995,117 @@ local function Money(copper)
 	if g > 0 then return g .. "g " .. s .. "s " .. c .. "c" end
 	if s > 0 then return s .. "s " .. c .. "c" end
 	return c .. "c"
+end
+
+-- The first max bytes of s, backing off so a multibyte UTF-8 character is never split.
+function WoWAI.CutUtf8(s, max)
+	if #s <= max then return s end
+	local cut = max
+	while cut > 0 do
+		local b = s:byte(cut + 1)
+		if b < 0x80 or b >= 0xC0 then break end -- the next byte starts a character
+		cut = cut - 1
+	end
+	return s:sub(1, cut)
+end
+
+-- Join the context lines (most important first) into at most CONTEXT_MAX bytes.
+-- When they are over it, the lines with a brief form (brief[i]: the talents as
+-- tree totals) take that first, which often is enough.
+-- Whole lines are then kept while they fit. The first one that doesn't is dropped, or
+-- for a list (lists[i]: entries separated by commas after "label: ") cut after
+-- its last complete entry, never mid quest id. Every line after it is dropped
+-- too, even a short one that would fit: a lower-priority line must never be sent
+-- in place of a higher-priority one, and what is kept is the same every time.
+-- Only when nothing precedes it (the very first line alone is over the cap) is
+-- that line cut by bytes, on a character boundary, so the context is never empty.
+local function FitContext(lines, lists, brief)
+	if #table.concat(lines, "\n") > CONTEXT_MAX then
+		for i, line in pairs(brief) do lines[i] = line end
+	end
+	local out, used = {}, 0
+	for i, line in ipairs(lines) do
+		local room = CONTEXT_MAX - used - (#out > 0 and 1 or 0)
+		if #line <= room then
+			table.insert(out, line)
+			used = used + #line + (#out > 1 and 1 or 0)
+		else
+			local cut
+			local from = line:find(": ", 1, true)
+			if lists[i] and from then
+				for p in line:sub(1, room + 1):gmatch("(),") do
+					if p > from + 2 then cut = p - 1 end
+				end
+			end
+			if cut then
+				table.insert(out, line:sub(1, cut))
+			elseif #out == 0 then
+				table.insert(out, WoWAI.CutUtf8(line, room))
+			end
+			break
+		end
+	end
+	return table.concat(out, "\n")
+end
+
+-- The active talent config as one line: each tree (trait group) with its points
+-- and the talents bought in it, e.g. "Frost 21 (Ice Shards 5/5, Shatter 2/5) / Fire 0".
+-- Nil when the client has no trait talents or nothing can be read. The second
+-- result is the brief form, the trees and their points only: "Frost 21 / Fire 0".
+function WoWAI.TraitTalents()
+	if not (C_ClassTalents and C_Traits) then return nil end
+	local configID = Try(C_ClassTalents.GetActiveConfigID)
+	local config = type(configID) == "number" and Try(C_Traits.GetConfigInfo, configID)
+	if type(config) ~= "table" or type(config.treeIDs) ~= "table" then return nil end
+	local function SpellName(id)
+		local name = C_Spell and Try(C_Spell.GetSpellName, id)
+		if type(name) ~= "string" then
+			local info = C_Spell and Try(C_Spell.GetSpellInfo, id)
+			name = type(info) == "table" and info.name or nil
+		end
+		return name
+	end
+	local groups, byID, other = {}, {}, nil
+	for _, treeID in ipairs(config.treeIDs) do
+		for _, g in ipairs(Try(C_Traits.GetGroupDisplayInfoByTreeID, treeID) or {}) do
+			if type(g) == "table" and g.groupID and not byID[g.groupID] then
+				local group = { name = g.displayName or "?", order = g.orderIndex or #groups, points = 0, taken = {} }
+				byID[g.groupID] = group
+				table.insert(groups, group)
+			end
+		end
+		for _, nodeID in ipairs(Try(C_Traits.GetTreeNodes, treeID) or {}) do
+			local node = Try(C_Traits.GetNodeInfo, configID, nodeID)
+			local spent = type(node) == "table" and node.ranksPurchased or 0
+			if spent > 0 and node.activeEntry then
+				local entry = Try(C_Traits.GetEntryInfo, configID, node.activeEntry.entryID)
+				local def = type(entry) == "table" and entry.definitionID and Try(C_Traits.GetDefinitionInfo, entry.definitionID)
+				local name = type(def) == "table" and (def.overrideName or (def.spellID and SpellName(def.spellID))) or ("node " .. nodeID)
+				local group
+				for _, gid in ipairs(node.groupIDs or {}) do group = group or byID[gid] end
+				if not group then
+					other = other or { name = "Other", order = math.huge, points = 0, taken = {} }
+					group = other
+				end
+				group.points = group.points + spent
+				table.insert(group.taken, { y = node.posY or 0, x = node.posX or 0,
+					text = name .. " " .. (node.activeRank or spent) .. "/" .. (node.maxRanks or "?") })
+			end
+		end
+	end
+	if other then table.insert(groups, other) end
+	if #groups == 0 then return nil end
+	table.sort(groups, function(a, b) return a.order < b.order end)
+	local parts, totals = {}, {}
+	for _, group in ipairs(groups) do
+		-- Top of the tree first, as the talent frame shows it.
+		table.sort(group.taken, function(a, b) if a.y ~= b.y then return a.y < b.y end return a.x < b.x end)
+		local names = {}
+		for _, t in ipairs(group.taken) do table.insert(names, t.text) end
+		table.insert(totals, group.name .. " " .. group.points)
+		table.insert(parts, group.name .. " " .. group.points .. (#names > 0 and (" (" .. table.concat(names, ", ") .. ")") or ""))
+	end
+	return table.concat(parts, " / "), table.concat(totals, " / ")
 end
 
 -- A few lines about the game and the character, as the bridge will show them to the agent.
@@ -1026,7 +1148,7 @@ function WoWAI.SkillLines()
 end
 
 function WoWAI.GameContext()
-	local lines = {}
+	local lines, lists, brief = {}, {}, {}
 	local version, build, _, toc = Try(GetBuildInfo)
 	toc = tonumber(toc)
 	local game = "World of Warcraft"
@@ -1045,7 +1167,7 @@ function WoWAI.GameContext()
 		local class = Try(UnitClass, "player")
 		local faction = Try(UnitFactionGroup, "player")
 		local guild = Try(GetGuildInfo, "player")
-		local who = "Character: " .. tostring(name) .. (realm and (" on " .. tostring(realm)) or "")
+		local who = "Character: " .. tostring(name) .. ((realm and realm ~= "") and (" on " .. tostring(realm)) or "")
 		local desc = {}
 		if level then table.insert(desc, "level " .. tostring(level)) end
 		if race then table.insert(desc, tostring(race)) end
@@ -1090,9 +1212,13 @@ function WoWAI.GameContext()
 	end
 	if #progress > 0 then table.insert(lines, table.concat(progress, "; ")) end
 
-	-- Classic-style talent tabs: name, icon, points spent.
-	local tabs = Try(GetNumTalentTabs)
-	if type(tabs) == "number" and tabs > 0 then
+	-- Forever's talents are a trait tree (C_Traits); the classic talent tabs are the fallback.
+	local traits, treeTotals = WoWAI.TraitTalents()
+	local tabs = not traits and Try(GetNumTalentTabs)
+	if traits then
+		table.insert(lines, "Talents: " .. traits)
+		brief[#lines] = "Talents: " .. treeTotals
+	elseif type(tabs) == "number" and tabs > 0 then
 		local parts = {}
 		for i = 1, tabs do
 			local tname, _, points = Try(GetTalentTabInfo, i)
@@ -1113,7 +1239,10 @@ function WoWAI.GameContext()
 			table.insert(parts, sk.name .. (sk.rank and (" " .. tostring(sk.rank) .. (sk.maxRank and ("/" .. tostring(sk.maxRank)) or "")) or ""))
 		end
 	end
-	if #parts > 0 then table.insert(lines, "Professions: " .. table.concat(parts, ", ")) end
+	if #parts > 0 then
+		table.insert(lines, "Professions: " .. table.concat(parts, ", "))
+		lists[#lines] = true
+	end
 
 	-- Quest log ids (what is accepted, and which are done), so route planning can
 	-- skip pickups and turn-ins that no longer apply.
@@ -1135,11 +1264,15 @@ function WoWAI.GameContext()
 			end
 		end
 	end
-	if #quests > 0 then table.insert(lines, "Quest log (id, * = ready to turn in): " .. table.concat(quests, ",")) end
+	if #quests > 0 then
+		table.insert(lines, "Quest log (id, * = ready to turn in): " .. table.concat(quests, ","))
+		lists[#lines] = true
+	end
 
-	local s = table.concat(lines, "\n"):gsub("[\30\31]", " ")
-	if #s > CONTEXT_MAX then s = s:sub(1, CONTEXT_MAX) end
-	return s
+	local function Clean(line) return (line:gsub("[\30\31]", " ")) end
+	for i, line in ipairs(lines) do lines[i] = Clean(line) end
+	for i, line in pairs(brief) do brief[i] = Clean(line) end
+	return FitContext(lines, lists, brief)
 end
 
 -- The context to put on the next record, or nil when the bridge already has
@@ -2016,7 +2149,7 @@ function WoWAI.Render()
 			elseif not WoWAI.IsConnected() then
 				Place("system", "Not connected to the bridge. Start it (npm start in the wow-ai folder, or wow-ai in your project), then click Connect below.", "", true)
 			else
-				Place("system", "Click the box below and type to start. Shift-click an item, spell or quest to link it into your message. /wow-ai help lists the commands; /ai <text> and /r work from the game chat too.", "", true)
+				Place("system", "Click the box below and type to start. Shift-click an item, spell or quest to link it into your message. /wow-ai help lists the commands; /ai <text> works from the game chat too.", "", true)
 			end
 		end
 		for i = n + 1, #ui.bubbles do
@@ -2203,6 +2336,10 @@ function WoWAI.Notify(chat, text, agent, summary)
 	run.lastMessenger = "agent"
 	run.lastReplyChat = chat.id
 	EchoToChat(chat, text, agent, summary)
+	if db.settings.replyNotice then
+		db.settings.replyNotice = nil
+		print("|cff66ccff[WoW AI]|r /r no longer answers the agent: it is the game's whisper reply again. Click [reply] or type /ai <text>. \"/wow-ai reply on\" brings it back, but it blocks /tar and battleground chat.")
+	end
 	if ui.frame and ui.frame:IsShown() and db.activeChat == chat.id then return end
 	if UIErrorsFrame then
 		UIErrorsFrame:AddMessage(ReplyAgentName(chat, agent) .. " replied in " .. Display(chat.name), 0.5, 0.8, 1, 1)
@@ -2216,6 +2353,13 @@ end
 -- settings); instead the box remembers an agent target, the header is repainted
 -- over the game's own, and the send entry points are intercepted. Any other chat
 -- type, Tab, Esc or a cleared box drops the target again.
+--
+-- Opt-in (/wow-ai reply on): replacing the box's methods taints every line sent
+-- from it. Out in the world that goes unnoticed, but protected slash commands
+-- (/tar, /focus, /cast) are then forbidden, and inside battlegrounds the client
+-- blocks SendChatMessage itself, so /s, /i and /raid all fail. Taint can't be
+-- undone by putting the originals back: "reply off" gives /r back to whispers
+-- at once, and the box is the game's own again after a /reload.
 local AGENT_R, AGENT_G, AGENT_B = 0.49, 0.78, 1.0
 
 local function PaintAgentHeader(eb, chat)
@@ -2248,6 +2392,7 @@ local function SendBoxToAgent(eb)
 end
 
 local function HookReplyCommand()
+	if not db.settings.replyHook then return end
 	for i = 1, (NUM_CHAT_WINDOWS or 10) do
 		local eb = _G["ChatFrame" .. i .. "EditBox"]
 		if eb and eb.ProcessChatType and not eb.agentReplyHooked then
@@ -2259,7 +2404,8 @@ local function HookReplyCommand()
 					self.agentTarget = nil
 					return origProcess(self, msg, index, send, ...)
 				end
-				if not (db and run.lastMessenger == "agent") then
+				if not (db and db.settings.replyHook and run.lastMessenger == "agent") then
+					self.agentTarget = nil
 					return origProcess(self, msg, index, send, ...)
 				end
 				local chat = FindChat(run.lastReplyChat) or ActiveChat()
@@ -2842,7 +2988,7 @@ local HELP = table.concat({
 	"/wow-ai mini                   collapse to the small bar (click the bar to expand)",
 	"/wow-ai hide                   hide the window completely",
 	"/ai <text>                         send <text> to the current chat straight from the game chat box (/wow-ai <text> too). A message that starts with a command word is still sent when the rest of the line doesn't fit that command",
-	"/r <text>                          replies to the agent when it was the last to message you (else normal whisper reply)",
+	"/wow-ai reply on|off           /r replies to the agent when it was the last to message you (off by default: while on, /tar and battleground chat are blocked, until off and a /reload)",
 	"/wow-ai echo summary|full|short|off|<chars>   how much of each reply to print in the game chat (summary = the agent's closing TL;DR lines)",
 	"/wow-ai longchat on|off        let the game chat box take 4000 characters (for long /ai messages)",
 	"/wow-ai new [name]             start a new chat (its own agent session, like a new terminal)",
@@ -2891,6 +3037,7 @@ local COMMAND_ARGS = {
 	context = { [""] = true, on = true, off = true }, ctx = { [""] = true, on = true, off = true },
 	mode = { [""] = true, pixel = true, reload = true },
 	signal = { [""] = true, on = true, off = true }, longchat = { [""] = true, on = true, off = true },
+	reply = { [""] = true, on = true, off = true },
 	auto = OnOffOrNumber,
 	echo = function(rest) return rest == "" or rest == "summary" or rest == "full" or rest == "short" or rest == "off" or tonumber(rest) ~= nil end,
 	bind = 1, agent = 1,
@@ -3045,6 +3192,26 @@ SlashCmdList["WOWAI"] = function(msg)
 		if rest == "on" then s.longchat = true elseif rest == "off" then s.longchat = false end
 		ApplyLongChat()
 		AddHistory(c, "system", "game chat box limit: " .. (s.longchat and "4000 characters (fine for /ai; real chat over 255 may be rejected by the server)" or "255 (default)"))
+		WoWAI.Render()
+	elseif cmd == "reply" then
+		rest = rest:lower()
+		if rest == "on" then
+			s.replyHook = true
+			s.replyNotice = nil
+			HookReplyCommand()
+		elseif rest == "off" then
+			s.replyHook = false
+		end
+		local hooked = ChatFrame1EditBox and ChatFrame1EditBox.agentReplyHooked
+		local note = "/r to the agent is " .. (s.replyHook and "on" or "off")
+		if s.replyHook then
+			note = note .. ". While it is on, protected commands typed in chat (/tar, /focus, /cast) and all chat inside battlegrounds are blocked. /wow-ai reply off, then /reload, undoes it."
+		elseif hooked then
+			note = note .. ": /r is the whisper reply again. /reload to unblock /tar and battleground chat; the chat box stays hooked until then."
+		else
+			note = note .. ". /wow-ai reply on turns it on, but then protected commands typed in chat (/tar, /focus, /cast) and all chat inside battlegrounds are blocked."
+		end
+		AddHistory(c, "system", note)
 		WoWAI.Render()
 	elseif cmd == "signal" then
 		if rest == "on" then s.signal = true elseif rest == "off" then s.signal = false end
