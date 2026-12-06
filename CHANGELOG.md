@@ -4,7 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-## [0.5.1] - 2026-11-24
+## [0.5.1] - 2026-12-06
+
+### Changed
+
+- `/r` to the agent is now opt-in: `/wow-ai reply on`. The hook replaced the chat edit boxes' `ProcessChatType`, `SendMessage` and `SendText`, which tainted every line sent from the chat box: protected slash commands (`/tar`) were forbidden ([#29](https://github.com/chelinho139/wow-ai/issues/29)), and inside battlegrounds Forever blocked `SendChatMessage` itself, so `/s`, `/i` and `/raid` all failed with "Interface action failed because of an AddOn". An install that used `/r` this way is told once, with its next reply, that `/r` is the whisper reply again, and turns it back on with the command; `/ai <text>` and the `[reply]` link need no hook. `/wow-ai reply off` gives `/r` back to whispers at once; the chat box stays hooked until a `/reload`.
 
 ### Fixed
 
