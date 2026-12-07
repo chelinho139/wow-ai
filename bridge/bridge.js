@@ -34,6 +34,9 @@ const A = require('./agents');   // how each agent is launched and read, unit-te
 const HERE = __dirname;
 const CONFIG_FILE = path.join(HERE, 'config.json');
 const STATE_FILE = path.join(HERE, 'state.json');
+// Goes into every slot file, so the addon can tell a bridge left behind by an
+// addon update (CurseForge updates the addon, not this folder).
+const VERSION = (() => { try { return require('../package.json').version || ''; } catch { return ''; } })();
 const LOG_FILE = path.join(HERE, 'bridge.log');
 const TMP_DIR = path.join(HERE, 'tmp'); // prompt files for agents that read the prompt from disk
 
@@ -290,7 +293,7 @@ function takeMapCommands(job, text) {
 // Slot file / Inbox.lua body: see protocol.luaTable.
 function slotFile(globalName, records, urgent = true) {
   const map = Date.now() < mapShareUntil && (urgent || mapLuaSize() <= MAP_PROGRESS_MAX) ? state.map : null;
-  return P.luaTable(globalName, records, { cwd: DEFAULT_CWD, restore: pendingRestore, agent: DEFAULT_AGENT, agents: A.agentIds(), map });
+  return P.luaTable(globalName, records, { cwd: DEFAULT_CWD, restore: pendingRestore, agent: DEFAULT_AGENT, agents: A.agentIds(), map, version: VERSION });
 }
 
 function addonInstalled() {
@@ -550,7 +553,8 @@ function runJob(job) {
   const resume = state.sessions[skey] || state.sessions[key];
 
   const ctx = gameContext();
-  const system = P.systemPrompt(ctx, primer());
+  // A new session is also asked to name the chat's icon in its first reply.
+  const system = P.systemPrompt(ctx, primer(), { icon: !resume });
   const systemShort = P.systemPrompt(ctx, '');
   const promptFile = path.join(TMP_DIR, `prompt-${job.id}-${Date.now().toString(36)}.txt`);
   const input = agent.input({ prompt: job.text, system, systemShort, context: ctx, resume, cfg: acfg });
@@ -699,7 +703,10 @@ function finish(job, status, text, session, denied) {
   // that part is what the game chat prints; the window gets the whole reply.
   let summary = '';
   let macros = [];
+  let icon = '';
   if (status === 'done') {
+    // Before the summary split: the icon line comes after the "TL;DR:" block.
+    ({ text, icon } = P.splitIcon(text));
     ({ text, summary } = P.splitSummary(text));
     // After the split: a macro block the agent put after "TL;DR:" must not end up
     // in the game-chat summary.
@@ -709,7 +716,7 @@ function finish(job, status, text, session, denied) {
     summary = P.stripMacroBlocks(summary);
   }
   noteMessage(job, status === 'done' ? 'assistant' : 'system', status === 'done' ? text : 'Bridge error: ' + text);
-  publish(chatKey(job), { chat: job.chat, id: job.id, status, text, summary, cwd: job.cwd, session, denied, macros, agent: job.agent || '' }, true);
+  publish(chatKey(job), { chat: job.chat, id: job.id, status, text, summary, icon, cwd: job.cwd, session, denied, macros, agent: job.agent || '' }, true);
   signal('sig', job.id, true);
   log(`#${job.id}${job.session ? '@' + job.session : ''} ${status} (${text.length} chars${summary ? ', summary ' + summary.length : ', no summary'})`);
   drainQueue();

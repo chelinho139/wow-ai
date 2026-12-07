@@ -123,10 +123,15 @@ function copyAddon(client) {
   const dest = path.join(client, 'Interface', 'AddOns', 'WoWAI');
   fs.mkdirSync(dest, { recursive: true });
   let copied = 0;
-  for (const f of fs.readdirSync(ADDON_SRC)) {
-    const target = path.join(dest, f);
-    if (f === 'Inbox.lua' && fs.existsSync(target)) continue; // the bridge owns it once running
-    fs.copyFileSync(path.join(ADDON_SRC, f), target);
+  for (const f of fs.readdirSync(ADDON_SRC, { withFileTypes: true })) {
+    const target = path.join(dest, f.name);
+    if (f.name === 'Inbox.lua' && fs.existsSync(target)) continue; // the bridge owns it once running
+    if (f.isDirectory()) {
+      // Media/: the window's icons. Copied whole; nothing in the game writes there.
+      fs.cpSync(path.join(ADDON_SRC, f.name), target, { recursive: true });
+    } else {
+      fs.copyFileSync(path.join(ADDON_SRC, f.name), target);
+    }
     copied++;
   }
   return { dest, copied };

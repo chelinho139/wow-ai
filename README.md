@@ -7,6 +7,8 @@
 Chat with your local coding agents from inside **World of Warcraft: Forever**: [Claude Code](https://claude.com/claude-code), [OpenAI Codex](https://developers.openai.com/codex), [xAI's Grok Build](https://docs.x.ai/build/overview), Google's Antigravity CLI and Hermes Agent. Send a task, go back to questing, get pinged in-game when the answer lands. No alt-tabbing, no `/reload` per message.
 
 - Multiple chats, each its own persistent agent session (like separate terminals), running in parallel. Each chat picks its agent and its folder
+- A window in the game's own style, with message bubbles and an icon on every chat that fits what the chat is about (the agent picks it; right-click a chat to choose another)
+- A settings panel behind the gear: what the agent is told, how replies are announced, colour and sizes, with a What's new page after each update
 - Live progress while the agent works: action count, elapsed time, the files it's editing and commands it's running
 - Replies echoed into the game chat; optionally (`/wow-ai reply on`) `/r` replies to the agent when it was the last to message you
 - The agent knows your character, level, zone, talents, professions and quest log (optional), and you can shift-click items, spells and quests into a message
@@ -15,6 +17,7 @@ Chat with your local coding agents from inside **World of Warcraft: Forever**: [
 - Ready-made macros: ask for one and the reply carries a **Create macro** button that saves it and puts it on your cursor, ready to drop on an action bar (`/wow-ai macro undo` reverts it)
 - An **Allow & retry** button when Claude or Grok needs a command outside your allowlist
 - A status light for the bridge, automatic retries, and recovery of your chats (and map layers) if the beta client wipes addon data
+- A notice in game when the addon and the bridge are different versions (CurseForge updates the addon, not the bridge), with what to run
 - Runs on Windows, on Linux with the game under Wine, and on macOS with a native client
 
 Nothing here injects code, reads game memory, or generates input. The addon uses documented addon APIs only; the companion reads your screen and writes ordinary files.
@@ -137,6 +140,7 @@ Right-clicking a chat in the left panel opens a small menu with **Rename...**, *
 | `/wow-ai` | toggle the window (`/ai`, `/wowai` and the old `/wow-claude` are the same command); the minimize button (top right) or Esc collapses it to a small bar, click the bar to expand |
 | `/ai <text>` | send from the normal chat box (`/wow-ai <text>` is the same). `/ai` is a full alias, so `/ai agent grok` or `/ai cd realms` work too; a message that merely starts with a command word, like `/ai help me with this macro` or `/ai delete the unused imports`, is still sent as a message because the rest of the line doesn't fit that command |
 | `/wow-ai reply on\|off` | `/r <text>` replies to the agent when it was the last to message you, otherwise the normal whisper reply. Off by default: hooking the chat box taints everything sent from it, so protected commands (`/tar`, `/focus`, `/cast`) are blocked and, inside battlegrounds, all chat (`/s`, `/i`, `/raid`). Turning it off gives `/r` back to whispers at once; `/tar` and battleground chat work again after a `/reload`. The `[reply]` link and `/ai <text>` work either way |
+| `/wow-ai settings` | the settings panel (also the gear in the title bar): game context, `/r`, replies in the game chat, sound, highlight colour, window, text and icon size, how replies arrive, and What's new |
 | `/wow-ai new [name]` | new chat = new agent session. Unnamed chats take their title from your first message |
 | `/wow-ai chat <n\|name>` | switch chats (or click the left panel; right-click a row for Rename, Folder and Agent, its trash can deletes it) |
 | `/wow-ai agent [claude\|codex\|grok\|agy\|hermes]` | which agent this chat talks to; no name shows the current one and the bridge's default, `default` goes back to the bridge's. A chat that changes agent starts a fresh session with it |

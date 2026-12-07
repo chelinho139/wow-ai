@@ -34,7 +34,7 @@ function newVM() {
   };
   const num = (expr) => Number(evaluate(expr));
   run(fs.readFileSync(path.join(__dirname, 'wow_stub.lua'), 'utf8'));
-  for (const f of ['Codec.lua', 'Inbox.lua', 'WoWAI.lua']) run(fs.readFileSync(path.join(ADDON, f), 'utf8'), 'WoWAI');
+  for (const f of ['Codec.lua', 'Inbox.lua', 'Skin.lua', 'WoWAI.lua']) run(fs.readFileSync(path.join(ADDON, f), 'utf8'), 'WoWAI');
   return { run, evaluate, num };
 }
 
@@ -620,7 +620,7 @@ test('a chat can pick its agent: the strip says so, replies are labelled by thei
   vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
   assert.equal(vm.evaluate('WoWAI.IsConnected()'), 'true');
   const texts = () => vm.evaluate('table.concat(STUB.texts, "|")');
-  assert.ok(texts().includes('agent: Claude (bridge default)'), 'the cwd line names the bridge default');
+  assert.ok(texts().includes('|Claude (bridge default)  -  '), 'the line under the title names the bridge default');
   // Without an agent of its own the chat sends no agent flag, and the reply is labelled Claude.
   vm.run('WoWAI.Send("hello")');
   const chatId = vm.evaluate('WoWAIDB.chats[1].id');
@@ -641,7 +641,7 @@ test('a chat can pick its agent: the strip says so, replies are labelled by thei
   rec = stripRecords(vm).find(r => r.text === 'now with codex');
   assert.equal(rec.flags, 'agent=codex');
   assert.equal(vm.evaluate('WoWAIDB.outbox.agent'), 'codex');
-  assert.ok(texts().includes('agent: Codex   mode: pixel'));
+  assert.ok(texts().includes('|Codex  -  '), 'the line under the title names the agent this chat picked');
   const id2 = vm.num('WoWAIDB.chats[1].pendingId');
   nextSlot(vm, slot(`{ chat = "${chatId}", id = ${id2}, status = "done", text = "codex here", agent = "codex" }`));
   vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
@@ -681,7 +681,7 @@ test('replies saved under the old "claude" role are read as assistant replies fr
   assert.equal(vm.evaluate('WoWAIDB.chats[1].agent'), '');
   // Before the bridge has said which agent it runs, the label falls back to "AI".
   vm.run('WoWAI.Toggle(true)');
-  assert.ok(vm.evaluate('table.concat(STUB.texts, "|")').includes('|Claude|'), 'the old reply is labelled Claude');
+  assert.ok(vm.evaluate('table.concat(STUB.texts, "|")').includes('|cffffd100Claude|r   12:00|'), 'the old reply is labelled Claude');
 });
 
 test('free text that starts with a command word is sent as a message; exact commands still run', () => {
@@ -1096,4 +1096,198 @@ test('an install from before /r became opt-in is told once, with its next reply;
   optedIn.run('SlashCmdList.WOWAI("reply on")');
   agentReplies(optedIn, 'First answer');
   assert.ok(!prints(optedIn).includes(NOTICE), 'no notice once /r is back on');
+});
+
+test('a chat takes an icon from its first message, keeps one picked by hand, and goes back to automatic', () => {
+  const vm = newVM();
+  login(vm);
+  connect(vm);
+  const icon = () => vm.evaluate('WoWAIDB.chats[1].icon');
+  assert.equal(icon(), null, 'nothing settled before the first message');
+  vm.run('WoWAI.Send("can you write me a macro for my trinkets?")');
+  const fitted = icon();
+  assert.ok(['INV_Misc_Note_02', 'INV_Scroll_05', 'Ability_Marksmanship'].includes(fitted), 'a macro icon: ' + fitted);
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].iconBy'), 'fit');
+  // Spanish, with an accent, lands on the same kind as English.
+  assert.equal(vm.evaluate('select(2, WoWAISkin.IconFor("dónde consigo oro rápido", "x")).key'), 'gold');
+  assert.equal(vm.evaluate('select(2, WoWAISkin.IconFor("where do I farm gold", "x")).key'), 'gold');
+  assert.equal(vm.evaluate('WoWAISkin.IconFor("carena", "x")'), null, 'a word counts only where it starts one');
+  // The picker: every icon once, and a click settles it by hand.
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  vm.run(`WoWAI.IconPrompt("${chatId}")`);
+  assert.equal(vm.evaluate('WoWAIIconPicker.shown'), 'true');
+  assert.equal(vm.num('#WoWAIIconPicker.cells'), vm.num('#WoWAISkin.ICON_LIST'));
+  vm.run('WoWAIIconPicker.cells[5].scripts.OnClick(WoWAIIconPicker.cells[5])');
+  assert.equal(icon(), vm.evaluate('WoWAISkin.ICON_LIST[5]'));
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].iconBy'), 'hand');
+  assert.equal(vm.evaluate('WoWAIIconPicker.shown'), 'false');
+  // A chat with no fitting word still wears something, the same every time.
+  vm.run('WoWAI.NewChat()');
+  const id2 = vm.evaluate('WoWAIDB.chats[2].id');
+  assert.equal(vm.evaluate(`WoWAISkin.RandomIcon("${id2}")`), vm.evaluate(`WoWAISkin.RandomIcon("${id2}")`));
+  assert.ok(vm.evaluate(`WoWAISkin.RandomIcon("${id2}")`).length > 3);
+});
+
+test('the settings panel opens from the gear, and its controls write the same settings as the slash commands', () => {
+  const vm = newVM();
+  login(vm);
+  connect(vm);
+  vm.run('SlashCmdList.WOWAI("settings")');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'true');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'true');
+  // Find a control by the label of its row, and work it.
+  const control = (label) => `(function() for _, c in ipairs(WoWAISettings.controls) do if c.parent.label and c.parent.label.text == "${label}" then return c end end end)()`;
+  assert.equal(vm.evaluate(`${control('Send game context')}.checked`), 'true', 'shows the saved value');
+  vm.run(`local c = ${control('Send game context')}; c:SetChecked(false); c.scripts.OnClick(c)`);
+  assert.equal(vm.evaluate('WoWAIDB.settings.context'), 'false');
+  vm.run(`local c = ${control('Replies in the game chat')}; c.buttons[2].scripts.OnClick(c.buttons[2])`);
+  assert.equal(vm.evaluate('WoWAIDB.settings.echo'), 'full');
+  vm.run(`local c = ${control('Highlight colour')}; c.buttons[2].scripts.OnClick(c.buttons[2])`);
+  assert.equal(vm.evaluate('WoWAIDB.settings.highlight'), 'blue');
+  assert.equal(vm.evaluate('WoWAISkin.C.accent[3]'), '1.0', 'the colour is live');
+  // Sizes are applied when the drag ends, so the window does not jump under the pointer.
+  vm.run(`local c = ${control('Text size')}; c.slider.scripts.OnValueChanged(c.slider, 120); c.slider.scripts.OnMouseUp(c.slider)`);
+  assert.equal(vm.evaluate('WoWAIDB.settings.textScale'), '1.2');
+  assert.equal(vm.evaluate('WoWAISkin.textScale'), '1.2');
+  vm.run(`local c = ${control('Chat icon size')}; c.slider.scripts.OnValueChanged(c.slider, 40); c.slider.scripts.OnMouseUp(c.slider)`);
+  assert.equal(vm.evaluate('WoWAIDB.settings.iconSize'), '40');
+  vm.run(`local c = ${control('/r answers the agent')}; c:SetChecked(true); c.scripts.OnClick(c)`);
+  assert.equal(vm.evaluate('WoWAIDB.settings.replyHook'), 'true');
+  // A slash command while the panel is closed shows up when it opens again.
+  vm.run('WoWAI.ToggleSettings(false)');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'false');
+  vm.run('SlashCmdList.WOWAI("context on")');
+  vm.run('WoWAI.ToggleSettings(true)');
+  assert.equal(vm.evaluate(`${control('Send game context')}.checked`), 'true');
+});
+
+test('on a client without the game\'s frame templates the window still builds, plain', () => {
+  const vm = newVM();
+  vm.run('STUB.templates = {}');
+  login(vm);
+  connect(vm);
+  assert.equal(vm.evaluate('WoWAIFrame.template'), null);
+  vm.run('WoWAI.Toggle(true); WoWAI.Send("hello there")');
+  vm.run('WoWAI.ToggleSettings(true); WoWAI.ToggleSettings(false)');
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  vm.run(`WoWAI.IconPrompt("${chatId}"); WoWAI.ShowCopy("text"); WoWAI.Minimize(true)`);
+  assert.equal(vm.evaluate('WoWAIMini.shown'), 'true');
+});
+
+test('the agent names the chat\u2019s icon in its first reply; an icon picked by hand stays', () => {
+  const vm = newVM();
+  login(vm);
+  connect(vm);
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  const reply = (extra) => {
+    vm.run('WoWAI.Send("help me out")');
+    const id = vm.num('WoWAIDB.chats[1].pendingId');
+    nextSlot(vm, `{ now = time(), cwd = "", replies = { { chat = "${chatId}", id = ${id}, status = "done", text = "ok", agent = "claude"${extra} } } }`);
+    vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+    assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null);
+  };
+  reply(', icon = "fishing"');
+  assert.ok(['Trade_Fishing', 'INV_Fishingpole_02', 'INV_Misc_Fish_02'].includes(vm.evaluate('WoWAIDB.chats[1].icon')));
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].iconBy'), 'agent');
+  // A kind this addon does not know changes nothing.
+  const before = vm.evaluate('WoWAIDB.chats[1].icon');
+  reply(', icon = "spaceship"');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].icon'), before);
+  // By hand outranks the agent.
+  vm.run('WoWAIDB.chats[1].icon, WoWAIDB.chats[1].iconBy = "INV_Sword_04", "hand"');
+  reply(', icon = "gold"');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].icon'), 'INV_Sword_04');
+});
+
+test('the bridge and the addon know the same icon kinds', () => {
+  const P = require('../bridge/protocol.js');
+  const vm = newVM();
+  vm.run('local keys = {} for _, k in ipairs(WoWAISkin.ICON_KINDS) do keys[#keys + 1] = k.key end RESULT = table.concat(keys, ",")');
+  assert.equal(vm.evaluate('RESULT'), P.ICON_KINDS.map(k => k[0]).join(','));
+  // The line comes off the reply before the summary is split out of it.
+  assert.deepEqual(P.splitIcon('Done.\n\nTL;DR: fixed.\nICON: code'), { text: 'Done.\n\nTL;DR: fixed.', icon: 'code' });
+  assert.deepEqual(P.splitIcon('Done.\n**ICON: `Gold`**\n'), { text: 'Done.', icon: 'gold' });
+  assert.equal(P.splitIcon('x\nICON: banana').icon, '', 'an unknown kind is dropped, with its line');
+  assert.equal(P.splitIcon('The ICON: thing, mid text.\nMore.').text, 'The ICON: thing, mid text.\nMore.');
+  assert.ok(P.systemPrompt('', '', { icon: true }).includes('ICON: <kind>'));
+  assert.ok(!P.systemPrompt('', '').includes('ICON:'), 'a resumed session is not asked again');
+});
+
+test('a bridge older or newer than the addon is pointed out, with what to run', () => {
+  // A game on addon 0.6.0 hears from a bridge of the given version ('' = one from before versions were sent).
+  const heard = (version) => {
+    const vm = newVM();
+    vm.run('C_AddOns.GetAddOnMetadata = function(name, field) return "0.6.0" end');
+    login(vm);
+    const before = vm.evaluate('WoWAI.VersionNote()');
+    vm.run('STUB.RunTimers()');
+    nextSlot(vm, `{ now = time(), ${version ? 'version = "' + version + '", ' : ''}cwd = "", replies = {} }`);
+    vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+    assert.equal(vm.evaluate('WoWAI.IsConnected()'), 'true');
+    return {
+      before,
+      short: vm.evaluate('WoWAI.VersionNote()'),
+      long: vm.evaluate('WoWAI.VersionNote(true)'),
+      prints: vm.evaluate('table.concat(STUB.prints, "\\n")') || '',
+      texts: vm.evaluate('table.concat(STUB.texts, "|")'),
+    };
+  };
+  const same = heard('0.6.0');
+  assert.equal(same.before, null, 'nothing to say before the bridge is heard, whatever an old Inbox.lua holds');
+  assert.equal(same.short, null, 'the same version');
+  assert.ok(!same.prints.includes('git pull'));
+
+  const older = heard('0.5.2');
+  assert.ok(older.short.includes('The bridge is version 0.5.2, this addon is 0.6.0'), older.short);
+  assert.ok(older.long.includes('git pull  then  node setup.js  then  npm start'));
+  assert.ok(older.prints.includes('git pull'), 'said once in the game chat');
+  assert.ok(older.texts.includes('update the bridge (Settings > Connection)'), 'and in the status line');
+
+  assert.ok(heard('').short.includes('The bridge is an older version'), 'a bridge from before versions were sent');
+  assert.ok(heard('0.7.0').long.includes('update WoW AI in CurseForge'), 'the addon is the old one');
+});
+
+test('while the bridge is away a card says how to start it; settings have a way back and are not where the window reopens', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true)');
+  // Not connected: the card stands where the transcript would.
+  assert.equal(vm.evaluate('WoWAI.IsConnected()'), 'false');
+  const card = () => vm.evaluate('(function() for _, f in ipairs(STUB.frames) do if f.children then for _, t in ipairs(f.children) do if t.text == "Not connected to the bridge" then return tostring(f.shown) end end end end end)()');
+  assert.equal(card(), 'true');
+  assert.equal(vm.evaluate('WoWAIScroll.shown'), 'false');
+  assert.ok(vm.evaluate('table.concat(STUB.texts, "|")').includes('npm start'));
+  connect(vm);
+  assert.equal(card(), 'false');
+  assert.equal(vm.evaluate('WoWAIScroll.shown'), 'true');
+
+  // Settings: Back to chats, and a closed window reopens on the chats.
+  vm.run('WoWAI.ToggleSettings(true)');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'true');
+  vm.run('for _, f in ipairs(STUB.frames) do if f.text == "Back to chats" then f.scripts.OnClick(f) end end');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'false');
+  vm.run('WoWAI.ToggleSettings(true); WoWAI.Minimize(true); WoWAI.Minimize(false)');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'true');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'false', 'back on the chats after minimizing');
+  vm.run('WoWAI.Toggle(false); SlashCmdList.WOWAI("settings")');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'true', 'the settings command still opens straight on them');
+});
+
+test('after an update the game chat points at What\u2019s new, and the settings open on it once', () => {
+  const vm = newVM();
+  vm.run('C_AddOns.GetAddOnMetadata = function() return "0.6.0" end');
+  vm.run('WoWAIDB = { settings = { seenVersion = "0.5.2" } }');
+  login(vm);
+  assert.ok(vm.evaluate('table.concat(STUB.prints, "\\n")').includes('updated to 0.6.0'));
+  vm.run('WoWAI.ToggleSettings(true)');
+  assert.equal(vm.evaluate('WoWAISettings.page'), '5', 'the What\u2019s new page');
+  assert.equal(vm.evaluate('WoWAIDB.settings.seenVersion'), '0.6.0');
+  assert.ok(vm.evaluate('table.concat(STUB.texts, "|")').includes('Version 0.5.0'), 'back to 0.5.0');
+  vm.run('WoWAI.ToggleSettings(false); WoWAI.ToggleSettings(true)');
+  assert.equal(vm.evaluate('WoWAISettings.page'), '5', 'stays where it was left');
+  // A first install has nothing to announce.
+  const fresh = newVM();
+  fresh.run('C_AddOns.GetAddOnMetadata = function() return "0.6.0" end');
+  login(fresh);
+  assert.ok(!fresh.evaluate('table.concat(STUB.prints, "\\n")').includes('updated to'));
 });

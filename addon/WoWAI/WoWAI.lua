@@ -20,6 +20,7 @@ local ADDON_NAME = ...
 local WoWAI = {}
 _G.WoWAI = WoWAI
 local Codec = WoWAI_Codec
+local Skin = WoWAISkin
 
 local DEFAULT_CWD = "" -- empty = the bridge's configured defaultCwd
 local MAX_HISTORY = 200
@@ -43,22 +44,6 @@ local db
 local ui = {}
 -- Transport state for this UI session. outbound[id] = { chat, cwd, flags, text, sentAt, acked }
 local run = { outbound = {} }
-
--- Shared window backdrop. Declared up here because ShowCopy (rendering section)
--- uses it too: a later `local` would be invisible there and resolve to a nil global.
-local BACKDROP = {
-	bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-	tile = true, tileSize = 16, edgeSize = 16,
-	insets = { left = 4, right = 4, top = 4, bottom = 4 },
-}
-
--- The assistant bubble is labelled with the agent that wrote it (see AgentName).
-local ROLE_STYLE = {
-	user      = { label = "You",    color = { 0.49, 0.78, 1.00 }, bg = { 0.25, 0.45, 0.75, 0.16 } },
-	assistant = { label = "AI",     color = { 1.00, 0.82, 0.25 }, bg = { 0.85, 0.70, 0.30, 0.10 } },
-	system    = { label = "System", color = { 0.62, 0.62, 0.62 }, bg = { 0.50, 0.50, 0.50, 0.10 } },
-}
 
 ---------------------------------------------------------------------------
 -- Helpers
@@ -160,6 +145,67 @@ local function ReplyAgentName(c, agent)
 	return ChatAgentName(c)
 end
 
+-- This addon's version, from its .toc.
+local addonVersion
+local function AddonVersion()
+	if not addonVersion or addonVersion == "" then
+		local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+		addonVersion = meta and tostring(meta(ADDON_NAME or "WoWAI", "Version") or "") or ""
+	end
+	return addonVersion
+end
+WoWAI.Version = AddonVersion
+
+local function VersionNumber(v)
+	local a, b, c = tostring(v or ""):match("^(%d+)%.(%d+)%.(%d+)")
+	return a and (tonumber(a) * 1000000 + tonumber(b) * 1000 + tonumber(c)) or nil
+end
+
+-- The addon and the bridge are installed apart (CurseForge updates only the
+-- addon; "git pull" only the bridge until setup copies the addon over), so one
+-- can be left behind. The bridge puts its version in every slot file; one from
+-- before it did is "old". Nil while they match or the bridge's is not known yet;
+-- otherwise what to tell the player: one line, or with the steps when `long`.
+function WoWAI.VersionNote(long)
+	local mine, bridge = AddonVersion(), run.bridgeVersion
+	if mine == "" or not bridge or bridge == mine then return nil end
+	local theirs = bridge == "old" and "an older version" or ("version " .. bridge)
+	local a, b = VersionNumber(bridge), VersionNumber(mine)
+	if bridge == "old" or not a or not b or a < b then
+		if not long then
+			return "The bridge is " .. theirs .. ", this addon is " .. mine .. " - update the bridge (Settings > Connection)"
+		end
+		return "The bridge (the program in the terminal) is " .. theirs .. " and this addon is " .. mine
+			.. ". To update the bridge: close its window, open a terminal in the wow-ai folder and run  git pull  then  node setup.js  then  npm start"
+	end
+	if not long then
+		return "This addon (" .. mine .. ") is older than the bridge (" .. bridge .. ") - update the addon (Settings > Connection)"
+	end
+	return "This addon is version " .. mine .. " and the bridge is " .. bridge
+		.. ". To update the addon: run  node setup.js  in the wow-ai folder (or update WoW AI in CurseForge), then quit the game completely and start it again."
+end
+
+-- Note the bridge's version from a slot file or the inbox, and say so once in
+-- the game chat when it does not match ours.
+local function NoteBridgeVersion(data)
+	if type(data) ~= "table" then return end
+	run.bridgeVersion = (type(data.version) == "string" and data.version ~= "") and data.version or "old"
+	if not run.versionSaid then
+		local note = WoWAI.VersionNote(true)
+		if note then
+			run.versionSaid = true
+			print("|cff66ccff[WoW AI]|r " .. note)
+		end
+	end
+end
+
+-- The icon a chat wears: the one picked by hand or settled on at its first
+-- message, else one that fits its title, else a fixed "random" one. See Skin.lua.
+local function ChatIcon(c)
+	if not c then return nil end
+	return c.icon or Skin.IconFor(c.name, c.id) or Skin.RandomIcon(c.id)
+end
+
 local function Contains(list, v)
 	for _, x in ipairs(list or {}) do
 		if x == v then return true end
@@ -253,6 +299,14 @@ local function InitDB()
 	s.cwd = s.cwd or DEFAULT_CWD
 	s.width = s.width or 780
 	s.height = s.height or 500
+	s.highlight = s.highlight or "gold" -- see Skin.ACCENTS
+	s.scale = s.scale or 1
+	s.textScale = s.textScale or 1 -- every piece of text in the window
+	s.iconSize = s.iconSize or 32  -- the chat list's icons, in pixels
+	-- What's new is offered after an update, not on a first install.
+	if s.seenVersion == nil and not upgraded then s.seenVersion = AddonVersion() end
+	if s.sound == nil then s.sound = true end   -- a sound when a reply lands
+	if s.notice == nil then s.notice = true end -- and a line on screen, for a chat not in view
 	db.lastSeq = db.lastSeq or 0
 	-- Chats deleted in game that the bridge hasn't confirmed forgetting yet.
 	db.forget = db.forget or {}
@@ -571,12 +625,7 @@ function WoWAI.BridgeState()
 end
 
 -- Same icons the friends list uses for online / away / busy / offline.
-local STATE_ICON = {
-	ok = "Interface\\FriendsFrame\\StatusIcon-Online",
-	stale = "Interface\\FriendsFrame\\StatusIcon-Away",
-	down = "Interface\\FriendsFrame\\StatusIcon-DnD",
-	unknown = "Interface\\FriendsFrame\\StatusIcon-Offline",
-}
+local STATE_COLOR = { ok = "ok", stale = "warn", down = "danger", unknown = "off" } -- names in Skin.C
 
 function WoWAI.UpdateDot()
 	local state, _, _, _, tip = WoWAI.BridgeState()
@@ -586,7 +635,7 @@ function WoWAI.UpdateDot()
 	end
 	for _, dot in ipairs({ ui.dot, ui.miniDot }) do
 		if dot then
-			dot:SetTexture(STATE_ICON[state] or STATE_ICON.unknown)
+			Skin.Tint(dot, Skin.C[STATE_COLOR[state] or "off"])
 			dot.tip = tip
 		end
 	end
@@ -657,13 +706,24 @@ function WoWAI.UpdateConnect()
 	local connected = WoWAI.IsConnected()
 	ui.send:SetShown(connected)
 	ui.connect:SetShown(not connected)
+	if ui.layoutComposer then ui.layoutComposer(connected) end
+	-- While the bridge is away the transcript gives way to a card that says what
+	-- to start; "Show the chat" puts it aside until the next time.
+	if ui.connectCard then
+		if connected then ui.cardAside = nil end
+		local show = not connected and not ui.cardAside
+		ui.connectCard:SetShown(show)
+		ui.scroll:SetShown(not show)
+	end
 	if connected then return end
-	if run.connectingAt then
-		ui.connect:SetText("Connecting...")
-		ui.connect:Disable()
-	else
-		ui.connect:SetText(WoWAI.BridgeState() == "stale" and "Reconnect" or "Connect")
-		ui.connect:Enable()
+	for _, b in ipairs({ ui.connect, ui.cardConnect }) do
+		if run.connectingAt then
+			b:SetText("Connecting...")
+			b:Disable()
+		else
+			b:SetText(WoWAI.BridgeState() == "stale" and "Reconnect" or "Connect")
+			b:Enable()
+		end
 	end
 end
 
@@ -751,6 +811,12 @@ local function ApplyReplies(replies)
 			MarkAcked(r.id)
 			local denied = type(r.denied) == "table" and #r.denied > 0 and r.denied or nil
 			if r.status == "done" then
+				-- The agent knows what the chat is about better than the first message's
+				-- words do; only an icon picked by hand outranks its choice.
+				if type(r.icon) == "string" and c.iconBy ~= "hand" then
+					local icon = Skin.IconOfKind(r.icon, c.id)
+					if icon then c.icon, c.iconBy = icon, "agent" end
+				end
 				Finish(c, "assistant", r.text or "", denied, r.agent, r.summary, WoWAI.CleanMacros(r.macros))
 			elseif r.status == "error" then
 				Finish(c, "system", "Bridge error: " .. tostring(r.text), denied)
@@ -831,6 +897,7 @@ local function TryLoadSlot(why)
 		NotedBridge(GetTime() - (time() - data.now))
 	end
 	if type(data) == "table" and type(data.cwd) == "string" and data.cwd ~= "" then run.bridgeCwd = data.cwd end
+	NoteBridgeVersion(data)
 	if type(data) == "table" then
 		if type(data.agent) == "string" and data.agent ~= "" then run.bridgeAgent = data.agent end
 		if type(data.agents) == "table" and #data.agents > 0 then run.bridgeAgents = data.agents end
@@ -938,6 +1005,10 @@ local function ProcessInbox()
 	local inbox = WoWAI_Inbox
 	if type(inbox) ~= "table" then return end
 	if type(inbox.cwd) == "string" and inbox.cwd ~= "" then run.bridgeCwd = inbox.cwd end
+	-- Inbox.lua is whatever the bridge last wrote, perhaps days ago by an older
+	-- one; only on the reload path, where it was written for this reload, does it
+	-- say which bridge is running.
+	if db.settings.mode ~= "pixel" then NoteBridgeVersion(inbox) end
 	if type(inbox.agent) == "string" and inbox.agent ~= "" then run.bridgeAgent = inbox.agent end
 	if type(inbox.agents) == "table" and #inbox.agents > 0 then run.bridgeAgents = inbox.agents end
 	ApplyReplies(inbox.replies)
@@ -1416,7 +1487,14 @@ function WoWAI.Send(text, allow)
 		for _, m in ipairs(c.history) do
 			if m.role == "user" and m.id ~= id then first = false break end
 		end
-		if first then c.name = AutoTitle(text) or c.name end
+		if first then
+			c.name = AutoTitle(text) or c.name
+			-- The icon comes from the whole message, which says more than the title.
+			if not c.iconBy then
+				local icon = Skin.IconFor(text, c.id)
+				if icon then c.icon, c.iconBy = icon, "fit" end
+			end
+		end
 	end
 	db.settings.shown = true
 
@@ -1976,18 +2054,15 @@ function WoWAI.UpdateStatus()
 	elseif run.restoring then
 		s = "Connecting to the bridge..."
 	else
-		s = "Ready"
+		s = WoWAI.VersionNote() or "Ready"
 	end
 	ui.status:SetText(s)
 	run.statusText = s
 	WoWAI.UpdateDot()
 	WoWAI.UpdateConnect()
-	if ui.title then
-		local t = c and Display(c.name) or "WoW AI"
-		local folder = FolderName(ChatFolder(c))
-		if folder ~= "" then t = t .. "  |cff888888" .. Display(folder) .. "|r" end
-		if c and c.agent and c.agent ~= "" then t = t .. "  |cff888888" .. AgentName(c.agent) .. "|r" end
-		ui.title:SetText(t)
+	if ui.headTitle then
+		ui.headTitle:SetText(ui.showingSettings and "Settings" or (c and Display(c.name) or "WoW AI"))
+		ui.window.SetIcon(Skin.IconPath(ChatIcon(c)))
 	end
 	local cwdText
 	if c and c.cwd ~= "" then
@@ -1995,7 +2070,7 @@ function WoWAI.UpdateStatus()
 	elseif run.bridgeCwd then
 		cwdText = Display(run.bridgeCwd) .. " (bridge default)"
 	else
-		cwdText = "(bridge default - start the bridge in a folder, or right-click the chat and pick Folder)"
+		cwdText = "bridge default folder - right-click the chat and pick Folder to set one"
 	end
 	local agentText
 	if c and c.agent and c.agent ~= "" then
@@ -2003,40 +2078,48 @@ function WoWAI.UpdateStatus()
 	elseif run.bridgeAgent then
 		agentText = AgentName(run.bridgeAgent) .. " (bridge default)"
 	else
-		agentText = "(bridge default)"
+		agentText = "AI"
 	end
-	ui.cwd:SetText("cwd: " .. cwdText .. "   agent: " .. agentText .. "   mode: " .. mode)
+	if ui.showingSettings then
+		ui.cwd:SetText("The gear in the title bar brings your chats back.")
+	else
+		ui.cwd:SetText(agentText .. "  -  " .. cwdText .. (mode ~= "pixel" and "  -  reload mode" or ""))
+	end
 	if ui.resend then ui.resend:SetShown(c and c.pendingId ~= nil and mode == "pixel") end
 	if ui.refresh then ui.refresh:SetShown(mode ~= "pixel" or run.slotsExhausted or run.slotsMissing or run.pixelFailed or false) end
+	if ui.layoutActions then ui.layoutActions() end
 	WoWAI.UpdateMini()
 end
 
--- One message bubble: accent bar, colored label, timestamp, wrapped body.
+-- How long ago, the way the chat list shows it: now, 7m, 2h, 3d.
+local function Ago(t)
+	if not t then return "" end
+	local d = time() - t
+	if d < 60 then return "now" end
+	if d < 3600 then return math.floor(d / 60) .. "m" end
+	if d < 86400 then return math.floor(d / 3600) .. "h" end
+	return math.floor(d / 86400) .. "d"
+end
+
+local BUBBLE_PAD_H, BUBBLE_PAD_V = 12, 9
+local BUBBLE_GAP, BUBBLE_LABEL_H = 10, 16
+local BUBBLE_BUTTON_H = 22
+
+-- One message: a box with the game's tooltip border, the player's on the right
+-- in the highlight colour and the agent's on the left, each under a small line
+-- saying who and when. System notes sit in the middle, without that line.
 local function GetBubble(i)
 	local b = ui.bubbles[i]
 	if b then return b end
-	b = CreateFrame("Frame", nil, ui.content)
-	b.bg = b:CreateTexture(nil, "BACKGROUND")
-	b.bg:SetAllPoints()
-	b.accent = b:CreateTexture(nil, "BORDER")
-	b.accent:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
-	b.accent:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
-	b.accent:SetWidth(3)
-	b.who = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	b.who:SetPoint("TOPLEFT", b, "TOPLEFT", 10, -6)
-	b.who:SetJustifyH("LEFT")
-	b.when = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	b.when:SetPoint("TOPRIGHT", b, "TOPRIGHT", -8, -6)
-	b.body = b:CreateFontString(nil, "OVERLAY", "ChatFontNormal")
-	b.body:SetPoint("TOPLEFT", b.who, "BOTTOMLEFT", 0, -4)
-	b.body:SetJustifyH("LEFT")
+	local C = Skin.C
+	b = Skin.BoxFrame("Frame", nil, ui.content, C.bubble_in, C.bubble_in_edge)
+	b.who = Skin.Text(b, 10, C.text_faint)
+	b.body = Skin.Text(b, 13, C.text, true)
+	b.body:SetPoint("TOPLEFT", b, "TOPLEFT", BUBBLE_PAD_H, -BUBBLE_PAD_V)
 	b.body:SetJustifyV("TOP")
 	b.body:SetWordWrap(true)
 	b.body:SetNonSpaceWrap(true)
-	b.allow = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
-	b.allow:SetHeight(22)
-	b.allow:SetPoint("TOPLEFT", b.body, "BOTTOMLEFT", 0, -6)
-	b.allow:SetScript("OnClick", function(self)
+	b.allow = Skin.TextButton(b, "Allow", function(self)
 		WoWAI.Allow(self.chatId, self.rules)
 	end)
 	b.allow:Hide()
@@ -2053,38 +2136,40 @@ end
 function WoWAI.Render()
 	local c = ActiveChat()
 	if ui.content and c then
+		local C = Skin.C
 		local width = ui.scroll:GetWidth()
 		if not width or width < 80 then width = 400 end
 		ui.content:SetWidth(width)
-		local y, n = 0, 0
+		local size = 13 -- before the text size setting, which Skin.SetFont applies
+		local y, n = 4, 0
 		local function Place(role, text, when, dim, denied, agent, macros)
 			n = n + 1
 			local b = GetBubble(n)
-			local st = ROLE_STYLE[role] or ROLE_STYLE.system
-			b:SetWidth(width)
-			b.bg:SetColorTexture(st.bg[1], st.bg[2], st.bg[3], st.bg[4])
-			b.accent:SetColorTexture(st.color[1], st.color[2], st.color[3], 0.9)
-			b.who:SetText(st == ROLE_STYLE.assistant and ReplyAgentName(c, agent) or st.label)
-			b.who:SetTextColor(st.color[1], st.color[2], st.color[3])
-			b.when:SetText(when or "")
-			b.body:SetWidth(width - 18)
+			local mine = role == "user"
+			local system = not mine and role ~= "assistant"
+			-- The agent writes paragraphs and code, so its bubbles may run wider.
+			local maxW = math.floor(width * (mine and 0.78 or 0.94)) - 8
+			local bodyW = maxW - 2 * BUBBLE_PAD_H
+			Skin.SetFont(b.body, system and (size - 1) or size,
+				system and C.text_system or (dim and C.text_dim or (mine and C.accent_text or C.text)), true)
+			b.body:SetWidth(bodyW)
 			b.body:SetText(Display(text))
-			if dim then
-				b.body:SetTextColor(0.72, 0.72, 0.72)
-			else
-				b.body:SetTextColor(0.93, 0.93, 0.93)
-			end
 			local h = b.body:GetStringHeight()
 			if not h or h < 1 then h = 14 end
+			-- The bubble hugs short text; long text wraps at bodyW.
+			local textW = (b.body.GetWrappedWidth and b.body:GetWrappedWidth()) or b.body:GetStringWidth() or bodyW
+			local innerW = math.min(bodyW, math.max(24, math.ceil(textW) + 2))
 			local extra = 0
 			if denied then
-				local label = "Allow " .. table.concat(denied, ", ") .. " & retry"
-				b.allow:SetText(label)
-				b.allow:SetWidth(math.min(width - 24, math.max(160, b.allow:GetFontString():GetStringWidth() + 30)))
+				b.allow:SetText("Allow " .. table.concat(denied, ", ") .. " & retry")
+				b.allow:SetWidth(math.min(bodyW, b.allow:GetWidth()))
 				b.allow.chatId = c.id
 				b.allow.rules = denied
+				b.allow:ClearAllPoints()
+				b.allow:SetPoint("TOPLEFT", b.body, "BOTTOMLEFT", 0, -8)
 				b.allow:Show()
-				extra = 28
+				innerW = math.max(innerW, b.allow:GetWidth())
+				extra = BUBBLE_BUTTON_H + 8
 			else
 				b.allow:Hide()
 			end
@@ -2093,34 +2178,60 @@ function WoWAI.Render()
 			for k, m in ipairs(macros or {}) do
 				local mb = b.macroBtns[k]
 				if not mb then
-					mb = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
-					mb:SetHeight(22)
-					mb:SetScript("OnClick", function(self) WoWAI.InstallMacro(self.macro) end)
-					mb:SetScript("OnEnter", function(self)
+					mb = Skin.TextButton(b, "Macro", function(self) WoWAI.InstallMacro(self.macro) end)
+					mb:HookScript("OnEnter", function(self)
 						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 						GameTooltip:AddLine(Display(self.macro.name))
 						GameTooltip:AddLine(Display(self.macro.body), 1, 1, 1, true)
 						GameTooltip:Show()
 					end)
-					mb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+					mb:HookScript("OnLeave", function() GameTooltip:Hide() end)
 					b.macroBtns[k] = mb
 				end
 				mb.macro = m
 				mb:SetText(WoWAI.MacroLabel(m))
-				mb:SetWidth(math.min(width - 24, math.max(160, mb:GetFontString():GetStringWidth() + 30)))
+				mb:SetWidth(math.min(bodyW, mb:GetWidth()))
 				mb:ClearAllPoints()
-				mb:SetPoint("TOPLEFT", b.body, "BOTTOMLEFT", 0, -6 - extra)
+				mb:SetPoint("TOPLEFT", b.body, "BOTTOMLEFT", 0, -8 - extra)
 				mb:Show()
-				extra = extra + 28
+				innerW = math.max(innerW, mb:GetWidth())
+				extra = extra + BUBBLE_BUTTON_H + 6
 				shownMacros = k
 			end
 			for k = shownMacros + 1, #b.macroBtns do b.macroBtns[k]:Hide() end
-			b:SetHeight(6 + 12 + 4 + h + 8 + extra)
+
+			b:SetSize(innerW + 2 * BUBBLE_PAD_H, h + 2 * BUBBLE_PAD_V + extra)
+			if mine then
+				Skin.Box(b, C.bubble_out, C.bubble_out_edge)
+			elseif system then
+				Skin.Box(b, C.bubble_system, C.bubble_system_edge)
+			else
+				Skin.Box(b, C.bubble_in, C.bubble_in_edge)
+			end
+			local labelH = system and 0 or BUBBLE_LABEL_H
+			b.who:ClearAllPoints()
+			if system then
+				b.who:Hide()
+			elseif mine then
+				b.who:SetPoint("BOTTOMRIGHT", b, "TOPRIGHT", -4, 3)
+				b.who:SetText(((when and when ~= "") and (when .. "   ") or "") .. "|cffffd100You|r")
+				b.who:Show()
+			else
+				b.who:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 4, 3)
+				b.who:SetText("|cffffd100" .. ReplyAgentName(c, agent) .. "|r" .. ((when and when ~= "") and ("   " .. when) or ""))
+				b.who:Show()
+			end
 			b:ClearAllPoints()
-			b:SetPoint("TOPLEFT", ui.content, "TOPLEFT", 0, -y)
+			if mine then
+				b:SetPoint("TOPRIGHT", ui.content, "TOPRIGHT", -4, -(y + labelH))
+			elseif system then
+				b:SetPoint("TOP", ui.content, "TOP", 0, -(y + labelH))
+			else
+				b:SetPoint("TOPLEFT", ui.content, "TOPLEFT", 4, -(y + labelH))
+			end
 			b.text = text
 			b:Show()
-			y = y + b:GetHeight() + 6
+			y = y + labelH + b:GetHeight() + BUBBLE_GAP
 		end
 		local last = #c.history
 		for i, m in ipairs(c.history) do
@@ -2159,7 +2270,8 @@ end
 -- Copy box (/wow-ai copy): a selectable EditBox with the last reply pre-highlighted for Ctrl+C.
 function WoWAI.ShowCopy(text)
 	if not ui.copy then
-		local cf = CreateFrame("Frame", "WoWAICopy", UIParent, "BackdropTemplate")
+		local C = Skin.C
+		local cf = Skin.BoxFrame("Frame", "WoWAICopy", UIParent, C.popup, C.popup_edge)
 		cf:SetSize(560, 320)
 		cf:SetPoint("CENTER")
 		cf:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -2169,25 +2281,25 @@ function WoWAI.ShowCopy(text)
 		cf:RegisterForDrag("LeftButton")
 		cf:SetScript("OnDragStart", cf.StartMoving)
 		cf:SetScript("OnDragStop", cf.StopMovingOrSizing)
-		cf:SetBackdrop(BACKDROP)
-		cf:SetBackdropColor(0.05, 0.05, 0.07, 0.97)
-		cf:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
 		tinsert(UISpecialFrames, "WoWAICopy")
 
-		local t = cf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		local t = Skin.Text(cf, 12, C.gold)
 		t:SetPoint("TOPLEFT", cf, "TOPLEFT", 14, -12)
 		t:SetText("Text is selected - press Ctrl+C, then Esc")
 
-		local x = CreateFrame("Button", nil, cf, "UIPanelCloseButton")
-		x:SetPoint("TOPRIGHT", cf, "TOPRIGHT", -4, -4)
+		local x = Skin.Frame("Button", nil, cf, "UIPanelCloseButton")
+		x:SetSize(24, 24)
+		x:SetPoint("TOPRIGHT", cf, "TOPRIGHT", -2, -2)
+		x:SetScript("OnClick", function() cf:Hide() end)
 
-		local sc = CreateFrame("ScrollFrame", "WoWAICopyScroll", cf, "UIPanelScrollFrameTemplate")
+		local sc = CreateFrame("ScrollFrame", "WoWAICopyScroll", cf)
 		sc:SetPoint("TOPLEFT", cf, "TOPLEFT", 14, -36)
-		sc:SetPoint("BOTTOMRIGHT", cf, "BOTTOMRIGHT", -32, 14)
+		sc:SetPoint("BOTTOMRIGHT", cf, "BOTTOMRIGHT", -20, 14)
+		Skin.ScrollBar(sc, 10)
 		local eb = CreateFrame("EditBox", "WoWAICopyBox", sc)
 		eb:SetMultiLine(true)
 		eb:SetAutoFocus(false)
-		eb:SetFontObject(ChatFontNormal)
+		Skin.SetFont(eb, 13, C.text, true)
 		eb:SetMaxLetters(0)
 		eb:SetSize(500, 260)
 		eb:SetScript("OnEscapePressed", function() cf:Hide() end)
@@ -2201,32 +2313,48 @@ function WoWAI.ShowCopy(text)
 	ui.copyBox:HighlightText()
 end
 
+-- The second line of a chat's row: what it is doing, or what was said last.
+local function ChatRowLine(c)
+	if c.pendingId then
+		return "|cffffd100working...|r " .. ActivityLine(c)
+	end
+	local m = c.history[#c.history]
+	if m and m.role ~= "system" then
+		local flat = Trim((tostring(m.text or ""):gsub("%s+", " ")))
+		return (m.role == "user" and "You: " or "") .. Display(Utf8Head(flat, 60))
+	end
+	local parts = {}
+	if ChatAgent(c) ~= "" then table.insert(parts, ChatAgentName(c)) end
+	local folder = FolderName(ChatFolder(c))
+	if folder ~= "" then table.insert(parts, Display(folder)) end
+	return #parts > 0 and table.concat(parts, " - ") or "New chat"
+end
+
 function WoWAI.RenderChatList()
 	if not ui.chatButtons then return end
+	local shown = 0
 	for i, btn in ipairs(ui.chatButtons) do
 		local c = db.chats[i]
 		if c then
-			local label = Display(c.name)
-			local folder = FolderName(ChatFolder(c))
-			if folder ~= "" and folder:lower() ~= c.name:lower() then
-				label = label .. " |cff888888" .. Display(folder) .. "|r"
-			end
-			if c.agent and c.agent ~= "" then
-				label = label .. " |cff888888" .. AgentName(c.agent) .. "|r"
-			end
-			if c.pendingId then
-				label = label .. " |cffffd100...|r"
-			elseif (c.unread or 0) > 0 then
-				label = label .. " |cff55ff55(" .. c.unread .. ")|r"
-			end
-			btn.label:SetText(label)
+			shown = i
+			local active = c.id == db.activeChat
 			btn.chatId = c.id
-			btn.selected:SetShown(c.id == db.activeChat)
+			btn.icon.icon:SetTexture(Skin.IconPath(ChatIcon(c)))
+			btn.label:SetText(Display(c.name))
+			Skin.TextColor(btn.label, active and Skin.C.gold or Skin.C.text)
+			btn.sub:SetText(ChatRowLine(c))
+			local m = c.history[#c.history]
+			btn.when:SetText(m and Ago(m.t) or "")
+			local unread = c.unread or 0
+			btn.badge.text:SetText(unread > 99 and "99+" or tostring(unread))
+			btn.badge:SetShown(unread > 0 and not c.pendingId)
+			btn.selected:SetShown(active)
 			btn:Show()
 		else
 			btn:Hide()
 		end
 	end
+	if ui.chatList then ui.chatList:SetHeight(math.max(1, shown * ui.chatRowHeight)) end
 end
 
 function WoWAI.UpdateMini()
@@ -2320,7 +2448,7 @@ end
 -- A reply landed. Always play the sound and echo it to the game chat; if that
 -- chat isn't on screen, also flash the screen text and light up the mini bar.
 function WoWAI.Notify(chat, text, agent, summary)
-	pcall(PlaySound, 3081)
+	if db.settings.sound then pcall(PlaySound, 3081) end
 	WoWAI.UpdateMini()
 	-- Until a real whisper arrives, /r replies to this chat.
 	run.lastMessenger = "agent"
@@ -2331,7 +2459,7 @@ function WoWAI.Notify(chat, text, agent, summary)
 		print("|cff66ccff[WoW AI]|r /r no longer answers the agent: it is the game's whisper reply again. Click [reply] or type /ai <text>. \"/wow-ai reply on\" brings it back, but it blocks /tar and battleground chat.")
 	end
 	if ui.frame and ui.frame:IsShown() and db.activeChat == chat.id then return end
-	if UIErrorsFrame then
+	if UIErrorsFrame and db.settings.notice then
 		UIErrorsFrame:AddMessage(ReplyAgentName(chat, agent) .. " replied in " .. Display(chat.name), 0.5, 0.8, 1, 1)
 	end
 end
@@ -2468,21 +2596,39 @@ end
 -- UI
 ---------------------------------------------------------------------------
 
-local function MakeButton(parent, label, width, onClick)
-	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-	b:SetSize(width, 22)
-	b:SetText(label)
-	b:SetScript("OnClick", onClick)
-	return b
-end
+local SIDEBAR_W = 214
+local COMPOSER_H = 52
+local STATUS_H = 22
+local CHAT_ROW_H = 44
 
-local PANEL_W = 150
+-- The bridge's status light: a coloured dot with the details in its tooltip.
+local function MakeDot(parent)
+	local holder = CreateFrame("Frame", nil, parent)
+	holder:SetSize(14, 14)
+	local dot = Skin.Dot(holder, 10)
+	dot:SetPoint("CENTER", holder, "CENTER", 0, 0)
+	Skin.Tint(dot, Skin.C.off)
+	holder:EnableMouse(true)
+	holder:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(dot.tip or "Bridge status", 0.9, 0.9, 0.9, 1, true)
+		GameTooltip:Show()
+	end)
+	holder:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	return holder, dot
+end
 
 local function BuildUI()
 	if ui.frame then return end
 	local s = db.settings
+	local C = Skin.C
+	Skin.SetAccent(s.highlight)
+	Skin.SetTextScale(s.textScale)
 
-	local f = CreateFrame("Frame", "WoWAIFrame", UIParent, "BackdropTemplate")
+	-- The game's portrait window: the picture in the corner is the open chat's
+	-- icon, and the band beside it carries the chat's title and folder.
+	local template = Skin.WindowTemplate()
+	local f = CreateFrame("Frame", "WoWAIFrame", UIParent, template)
 	ui.frame = f
 	f:SetSize(s.width, s.height)
 	if s.point then
@@ -2490,11 +2636,12 @@ local function BuildUI()
 	else
 		f:SetPoint("CENTER")
 	end
+	f:SetScale(s.scale or 1)
 	f:SetFrameStrata("DIALOG")
 	f:SetMovable(true)
 	f:SetResizable(true)
 	f:SetClampedToScreen(true)
-	f:SetResizeBounds(560, 300)
+	f:SetResizeBounds(640, 400)
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", f.StartMoving)
@@ -2503,74 +2650,50 @@ local function BuildUI()
 		local point, _, relPoint, x, y = self:GetPoint()
 		s.point, s.relPoint, s.x, s.y = point, relPoint, x, y
 	end)
-	f:SetBackdrop(BACKDROP)
-	f:SetBackdropColor(0.05, 0.05, 0.07, 0.95)
-	f:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+	local w = Skin.Window(f, template, "WoW AI")
+	ui.window = w
+	-- The template's border art and its close button sit on raised frame levels;
+	-- what we add to the title bar and the band goes on a frame at least as high.
+	local chrome = CreateFrame("Frame", nil, f)
+	chrome:SetAllPoints()
+	chrome:SetFrameLevel(math.max(w.close:GetFrameLevel() or 0, (f:GetFrameLevel() or 1) + 5))
 	f:Hide()
 	tinsert(UISpecialFrames, "WoWAIFrame")
 
-	-- Status light: green = bridge seen recently, yellow = stale, red = gone.
-	local function MakeDot(parent)
-		local holder = CreateFrame("Frame", nil, parent)
-		holder:SetSize(16, 16)
-		local dot = holder:CreateTexture(nil, "OVERLAY")
-		dot:SetAllPoints()
-		dot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Offline")
-		holder:EnableMouse(true)
-		holder:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText(dot.tip or "Bridge status", 0.9, 0.9, 0.9, 1, true)
-			GameTooltip:Show()
-		end)
-		holder:SetScript("OnLeave", function() GameTooltip:Hide() end)
-		return holder, dot
-	end
+	-----------------------------------------------------------------------
+	-- Title bar: new chat and the status light on the left, settings and
+	-- minimize next to the close button on the right.
+	-----------------------------------------------------------------------
+	-- The X hides everything (as the mini bar's X does); the dash collapses to the
+	-- mini bar, which is also what Esc does (see OnHide).
+	w.close:SetScript("OnClick", function() WoWAI.Toggle(false) end)
+	Skin.Tooltip(w.close, "Close", "Hide the window completely. /wow-ai brings it back; the agent keeps working.", "ANCHOR_BOTTOMLEFT")
 
-	local dotHolder, dot = MakeDot(f)
-	dotHolder:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -16)
-	ui.dot = dot
-
-	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-	title:SetPoint("LEFT", dotHolder, "RIGHT", 6, 0)
-	title:SetText("WoW AI")
-	ui.title = title
-
-	local status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	status:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -34)
-	status:SetPoint("RIGHT", f, "RIGHT", -60, 0)
-	status:SetJustifyH("LEFT")
-	ui.status = status
-
-	-- Minimize button in the corner where a close X would be: this window is never
-	-- closed from here, only collapsed to the mini bar (Esc does the same, see OnHide).
-	-- The mini bar's own X is the one that hides everything.
-	local mini
-	if C_Texture and C_Texture.GetAtlasExists and C_Texture.GetAtlasExists("RedButton-MiniCondense") then
-		-- Blizzard's own minimize button: the close button's chrome with a "condense" glyph.
-		local ok, b = pcall(CreateFrame, "Button", nil, f, "UIPanelHideButtonNoScripts")
-		if ok and b then mini = b end
-	end
-	if not mini then
-		-- Older art: draw a dash on a plain button.
-		mini = CreateFrame("Button", nil, f)
-		mini:SetSize(24, 24)
-		local dash = mini:CreateTexture(nil, "ARTWORK")
-		dash:SetSize(10, 2)
-		dash:SetPoint("CENTER", mini, "CENTER", 0, -3)
-		dash:SetColorTexture(0.9, 0.9, 0.9, 1)
-		local hl = mini:CreateTexture(nil, "HIGHLIGHT")
-		hl:SetAllPoints()
-		hl:SetColorTexture(1, 1, 1, 0.15)
-	end
-	mini:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
+	local mini = CreateFrame("Button", nil, chrome)
+	mini:SetSize(w.barSize, w.barSize)
+	mini:SetPoint("RIGHT", w.close, "LEFT", -3, 0)
+	local dash = mini:CreateTexture(nil, "ARTWORK")
+	dash:SetSize(9, 2)
+	dash:SetPoint("CENTER", mini, "CENTER", 0, -3)
+	Skin.Fill(dash, C.gold)
+	local miniGlow = mini:CreateTexture(nil, "HIGHLIGHT")
+	miniGlow:SetAllPoints()
+	miniGlow:SetTexture("Interface\\Buttons\\UI-Common-MouseHilight")
+	miniGlow:SetBlendMode("ADD")
 	mini:SetScript("OnClick", function() WoWAI.Minimize(true) end)
-	mini:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-		GameTooltip:SetText("Minimize to the small bar  (Esc)")
-		GameTooltip:AddLine("The agent keeps working; the bar shows when a reply lands.", 0.8, 0.8, 0.8, true)
-		GameTooltip:Show()
-	end)
-	mini:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	Skin.Tooltip(mini, "Minimize to the small bar  (Esc)", "The agent keeps working; the bar shows when a reply lands.", "ANCHOR_BOTTOMLEFT")
+
+	local gear = Skin.IconButton(chrome, "settings.png", w.barSize, function() WoWAI.ToggleSettings() end)
+	gear:SetPoint("RIGHT", mini, "LEFT", -3, 0)
+	Skin.Tooltip(gear, "Settings", nil, "ANCHOR_BOTTOMLEFT")
+
+	local newChat = Skin.IconButton(chrome, "new_chat.png", w.barSize, function() WoWAI.NewChat() end)
+	newChat:SetPoint("LEFT", f, "TOPLEFT", w.barLeft, w.barY)
+	Skin.Tooltip(newChat, "New chat", "A new chat is its own agent session, like a new terminal.")
+
+	local dotHolder, dot = MakeDot(chrome)
+	dotHolder:SetPoint("LEFT", newChat, "RIGHT", 6, 0)
+	ui.dot = dot
 
 	-- Esc (via UISpecialFrames) just calls Hide(); treat that as a minimize unless
 	-- we're hiding on purpose. Ignore hides caused by the whole UI going away.
@@ -2585,52 +2708,64 @@ local function BuildUI()
 		WoWAI.UpdateMini()
 	end)
 
-	-- Left panel: chat list
-	local panel = CreateFrame("Frame", nil, f, "BackdropTemplate")
-	panel:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -52)
-	panel:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 50)
-	panel:SetWidth(PANEL_W)
-	panel:SetBackdrop({
-		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		tile = true, tileSize = 16, edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	panel:SetBackdropColor(0, 0, 0, 0.4)
-	panel:SetBackdropBorderColor(0.4, 0.4, 0.4, 1)
+	-- The band beside the picture: the open chat's title, then its agent and
+	-- folder. A click on the picture changes the chat's icon.
+	local headTitle = Skin.Text(chrome, 15, C.gold)
+	headTitle:SetPoint("TOPLEFT", f, "TOPLEFT", w.bandLeft, -27)
+	headTitle:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+	headTitle:SetWordWrap(false)
+	ui.headTitle = headTitle
 
-	local newBtn = MakeButton(panel, "+ New chat", PANEL_W - 16, function() WoWAI.NewChat() end)
-	newBtn:SetPoint("TOP", panel, "TOP", 0, -8)
+	local cwd = Skin.Text(chrome, 10, C.text_dim)
+	cwd:SetPoint("TOPLEFT", headTitle, "BOTTOMLEFT", 0, -3)
+	cwd:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+	cwd:SetWordWrap(false)
+	ui.cwd = cwd
 
-	-- Per-chat menu: Rename, Folder and Agent, opened by right-clicking a chat
-	-- row. A plain frame of our own rather than a Blizzard dropdown, so it looks
-	-- the same on every client.
-	local menu = CreateFrame("Frame", "WoWAIChatMenu", f, "BackdropTemplate")
-	menu:SetSize(110, 4 * 20 + 12)
+	w.iconSpot:EnableMouse(true)
+	w.iconSpot:SetScript("OnMouseUp", function()
+		local c = ActiveChat()
+		if c and not (ui.settings and ui.settings:IsShown()) then WoWAI.IconPrompt(c.id) end
+	end)
+	Skin.Tooltip(w.iconSpot, "Change this chat's icon", nil, "ANCHOR_RIGHT")
+
+	-- Everything below the band that belongs to chatting; the settings panel
+	-- takes its place while it is open (see ToggleSettings).
+	local main = CreateFrame("Frame", nil, f)
+	main:SetPoint("TOPLEFT", f, "TOPLEFT", w.left, -w.top)
+	main:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -w.right, w.bottom)
+	ui.main = main
+
+	-----------------------------------------------------------------------
+	-- Left: the chats
+	-----------------------------------------------------------------------
+	local side = Skin.Inset(main)
+	side:SetPoint("TOPLEFT", main, "TOPLEFT", 0, 0)
+	side:SetPoint("BOTTOMLEFT", main, "BOTTOMLEFT", 0, 0)
+	side:SetWidth(SIDEBAR_W)
+
+	local newBtn = Skin.TextButton(side, "New chat", function() WoWAI.NewChat() end, SIDEBAR_W - 16)
+	newBtn:SetPoint("TOP", side, "TOP", 0, -7)
+
+	-- Per-chat menu: Rename, Folder, Agent and Icon, opened by right-clicking a
+	-- chat row. A plain frame of our own rather than a Blizzard dropdown, so it
+	-- looks the same on every client.
+	local MENU_W, MENU_ROW = 124, 20
+	local menu = Skin.BoxFrame("Frame", "WoWAIChatMenu", f, C.popup, C.popup_edge)
+	menu:SetSize(MENU_W, 5 * MENU_ROW + 14)
 	menu:SetFrameStrata("TOOLTIP")
-	menu:SetBackdrop({
-		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		tile = true, tileSize = 16, edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	menu:SetBackdropColor(0.08, 0.08, 0.1, 0.97)
-	menu:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
 	menu:EnableMouse(true)
-	menu.title = menu:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	menu.title:SetPoint("TOPLEFT", menu, "TOPLEFT", 10, -8)
+	menu.title = Skin.Text(menu, 10, C.text_faint)
+	menu.title:SetPoint("TOPLEFT", menu, "TOPLEFT", 10, -9)
 	menu.title:SetPoint("RIGHT", menu, "RIGHT", -8, 0)
-	menu.title:SetJustifyH("LEFT")
 	menu.title:SetWordWrap(false)
 	local function MenuItem(label, order, onClick)
 		local it = CreateFrame("Button", nil, menu)
-		it:SetSize(110 - 12, 20)
-		it:SetPoint("TOPLEFT", menu, "TOPLEFT", 6, -6 - order * 20)
-		local hl = it:CreateTexture(nil, "HIGHLIGHT")
-		hl:SetAllPoints()
-		hl:SetColorTexture(1, 1, 1, 0.12)
-		it.label = it:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		it.label:SetPoint("LEFT", it, "LEFT", 6, 0)
+		it:SetSize(MENU_W - 10, MENU_ROW)
+		it:SetPoint("TOPLEFT", menu, "TOPLEFT", 5, -7 - order * MENU_ROW)
+		Skin.ListArt(it)
+		it.label = Skin.Text(it, 11, C.text)
+		it.label:SetPoint("LEFT", it, "LEFT", 8, 0)
 		it.label:SetText(label)
 		it:SetScript("OnClick", function()
 			menu:Hide()
@@ -2641,6 +2776,7 @@ local function BuildUI()
 	MenuItem("Rename...", 1, WoWAI.RenamePrompt)
 	MenuItem("Folder...", 2, WoWAI.FolderPrompt)
 	MenuItem("Agent...", 3, WoWAI.AgentPrompt)
+	MenuItem("Icon...", 4, function(id) WoWAI.IconPrompt(id) end)
 	-- Close once the mouse has wandered away from the menu and the row it came from.
 	menu:SetScript("OnUpdate", function(self, dt)
 		if not MouseIsOver then return end
@@ -2670,52 +2806,137 @@ local function BuildUI()
 		menu:Show()
 	end
 
+	-- Icon picker: every icon a chat can wear, grouped as Skin.lua lists them.
+	-- "Automatic" goes back to the icon picked from what the chat is about.
+	function WoWAI.IconPrompt(chatId)
+		local c = FindChat(chatId)
+		if not c then return end
+		local p = ui.iconPicker
+		if not p then
+			local COLS, CELL, PAD = 10, 32, 14
+			local rows = math.ceil(#Skin.ICON_LIST / COLS)
+			p = Skin.BoxFrame("Frame", "WoWAIIconPicker", f, C.popup, C.popup_edge)
+			p:SetSize(COLS * CELL + 2 * PAD, rows * CELL + 2 * PAD + 58)
+			p:SetFrameStrata("TOOLTIP")
+			p:SetPoint("CENTER", f, "CENTER", 0, 0)
+			p:EnableMouse(true)
+			p.title = Skin.Text(p, 12, C.gold)
+			p.title:SetPoint("TOPLEFT", p, "TOPLEFT", PAD, -PAD)
+			p.title:SetPoint("RIGHT", p, "RIGHT", -34, 0)
+			p.title:SetWordWrap(false)
+			local x = Skin.Frame("Button", nil, p, "UIPanelCloseButton")
+			x:SetSize(24, 24)
+			x:SetPoint("TOPRIGHT", p, "TOPRIGHT", -2, -2)
+			x:SetScript("OnClick", function() p:Hide() end)
+			p.cells = {}
+			for i, icon in ipairs(Skin.ICON_LIST) do
+				local cell = CreateFrame("Button", nil, p)
+				cell:SetSize(CELL - 4, CELL - 4)
+				cell:SetPoint("TOPLEFT", p, "TOPLEFT", PAD + ((i - 1) % COLS) * CELL, -PAD - 22 - math.floor((i - 1) / COLS) * CELL)
+				cell.icon = icon
+				local holder = Skin.RoundIcon(cell, CELL - 8)
+				holder:SetPoint("CENTER", cell, "CENTER", 0, 0)
+				holder.icon:SetTexture(Skin.IconPath(icon))
+				cell.ring = Skin.Rounded(cell, 6, C.accent, "BACKGROUND")
+				local hl = cell:CreateTexture(nil, "HIGHLIGHT")
+				hl:SetAllPoints()
+				hl:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
+				hl:SetBlendMode("ADD")
+				cell:SetScript("OnClick", function(self)
+					local chat = FindChat(p.chatId)
+					if chat then chat.icon, chat.iconBy = self.icon, "hand" end
+					p:Hide()
+					WoWAI.Render()
+				end)
+				cell:SetScript("OnEnter", function(self)
+					GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+					GameTooltip:SetText(Skin.IconKindName(self.icon) or "Icon")
+					GameTooltip:Show()
+				end)
+				cell:SetScript("OnLeave", function() GameTooltip:Hide() end)
+				p.cells[i] = cell
+			end
+			local auto = Skin.TextButton(p, "Automatic", function()
+				local chat = FindChat(p.chatId)
+				if chat then chat.icon, chat.iconBy = nil, nil end
+				p:Hide()
+				WoWAI.Render()
+			end)
+			auto:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", PAD, PAD)
+			Skin.Tooltip(auto, "Automatic", "Pick the icon from what the chat is about.", "ANCHOR_RIGHT")
+			ui.iconPicker = p
+		end
+		p.chatId = chatId
+		p.title:SetText("Icon for " .. Display(c.name))
+		local current = ChatIcon(c)
+		for _, cell in ipairs(p.cells) do cell.ring.SetShown(cell.icon == current) end
+		p:Show()
+	end
+
+	local listScroll = CreateFrame("ScrollFrame", nil, side)
+	listScroll:SetPoint("TOPLEFT", side, "TOPLEFT", 4, -36)
+	listScroll:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -6, 5)
+	Skin.ScrollBar(listScroll, 3)
+	local list = CreateFrame("Frame", nil, listScroll)
+	list:SetSize(SIDEBAR_W - 10, 1)
+	listScroll:SetScrollChild(list)
+	ui.chatList = list
+	ui.chatRowHeight = CHAT_ROW_H
+
 	ui.chatButtons = {}
 	for i = 1, MAX_CHATS do
-		local b = CreateFrame("Button", nil, panel)
-		b:SetSize(PANEL_W - 16, 20)
-		b:SetPoint("TOP", newBtn, "BOTTOM", 0, -6 - (i - 1) * 21)
-		b.selected = b:CreateTexture(nil, "BACKGROUND")
-		b.selected:SetAllPoints()
-		b.selected:SetColorTexture(1, 1, 1, 0.12)
-		b.selected:Hide()
-		local hl = b:CreateTexture(nil, "HIGHLIGHT")
-		hl:SetAllPoints()
-		hl:SetColorTexture(1, 1, 1, 0.08)
+		local b = CreateFrame("Button", nil, list)
+		b:SetSize(SIDEBAR_W - 14, CHAT_ROW_H - 2)
+		b:SetPoint("TOPLEFT", list, "TOPLEFT", 1, -(i - 1) * CHAT_ROW_H)
+		b.selected = Skin.ListArt(b)
 
-		-- Trash can: delete this chat (asks first). Blizzard's red delete button
-		-- where the client has it, a plain X elsewhere.
-		b.del = CreateFrame("Button", nil, b)
-		b.del:SetSize(16, 16)
-		b.del:SetPoint("RIGHT", b, "RIGHT", -2, 0)
-		if C_Texture and C_Texture.GetAtlasExists and C_Texture.GetAtlasExists("128-RedButton-Delete") then
-			b.del:SetNormalAtlas("128-RedButton-Delete")
-			b.del:SetPushedAtlas("128-RedButton-Delete-Pressed")
-			b.del:SetHighlightAtlas("128-RedButton-Delete-Highlight")
-		else
-			b.del:SetNormalTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
-			b.del:SetHighlightTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Highlight")
-		end
-		b.del:SetAlpha(0.6)
-		b.del:SetScript("OnClick", function() WoWAI.ConfirmDelete(b.chatId) end)
-		b.del:SetScript("OnEnter", function(self)
-			self:SetAlpha(1)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText("Delete this chat")
-			GameTooltip:Show()
-		end)
-		b.del:SetScript("OnLeave", function(self)
-			self:SetAlpha(0.6)
-			GameTooltip:Hide()
-		end)
-
-		b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		b.label:SetPoint("LEFT", b, "LEFT", 6, 0)
-		b.label:SetPoint("RIGHT", b.del, "LEFT", -4, 0)
-		b.label:SetJustifyH("LEFT")
+		b.icon = Skin.RoundIcon(b, 32)
+		b.icon:SetPoint("LEFT", b, "LEFT", 5, 0)
+		b.when = Skin.Text(b, 9, C.text_faint)
+		b.when:SetPoint("TOPRIGHT", b, "TOPRIGHT", -6, -7)
+		b.label = Skin.Text(b, 12, C.text)
+		b.label:SetPoint("TOPLEFT", b.icon, "TOPRIGHT", 8, -2)
+		b.label:SetPoint("RIGHT", b.when, "LEFT", -6, 0)
 		b.label:SetWordWrap(false)
+		b.sub = Skin.Text(b, 10, C.text_dim)
+		b.sub:SetPoint("BOTTOMLEFT", b.icon, "BOTTOMRIGHT", 8, 2)
+		b.sub:SetPoint("RIGHT", b, "RIGHT", -28, 0)
+		b.sub:SetWordWrap(false)
+
+		-- Unread replies, as a pill in the corner.
+		b.badge = CreateFrame("Frame", nil, b)
+		b.badge:SetSize(20, 14)
+		b.badge:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -5, 5)
+		Skin.Rounded(b.badge, 7, C.accent)
+		b.badge.text = Skin.Text(b.badge, 9, { 0, 0, 0, 1 })
+		b.badge.text:SetShadowColor(0, 0, 0, 0)
+		b.badge.text:SetPoint("CENTER", b.badge, "CENTER", 0, 0)
+		b.badge:Hide()
+
+		-- Trash can: delete this chat (asks first). Only there while the mouse
+		-- is on the row, where it takes the unread pill's place.
+		b.del = Skin.IconButton(b, "remove.png", 18, function() WoWAI.ConfirmDelete(b.chatId) end, true)
+		b.del.rest = C.text_dim
+		Skin.Tint(b.del.glyph, b.del.rest)
+		b.del:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -4, 3)
+		b.del:Hide()
+		Skin.Tooltip(b.del, "Delete this chat", nil, "ANCHOR_RIGHT")
+		local function Hover()
+			local over = b:IsMouseOver() and true or false
+			b.del:SetShown(over)
+			if over then
+				b.badge:Hide()
+			else
+				local c = FindChat(b.chatId)
+				b.badge:SetShown(c ~= nil and (c.unread or 0) > 0 and not c.pendingId)
+			end
+		end
+		b:HookScript("OnEnter", Hover)
+		b:HookScript("OnLeave", Hover)
+		b.del:HookScript("OnLeave", Hover)
+
 		-- Left-click switches to the chat; right-click opens its menu (Rename,
-		-- Folder, Agent). A second right-click on the same row closes the menu again.
+		-- Folder, Agent, Icon). A second right-click on the same row closes it.
 		b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		b:SetScript("OnClick", function(self, button)
 			if button == "RightButton" then
@@ -2731,11 +2952,152 @@ local function BuildUI()
 		b:Hide()
 		ui.chatButtons[i] = b
 	end
+	-- The rows are as tall as their icon, or as two lines of text when that is more.
+	function ui.layoutChatRows()
+		local icon = db.settings.iconSize or 32
+		local rowH = math.max(icon + 10, math.floor(30 * (db.settings.textScale or 1)) + 12)
+		ui.chatRowHeight = rowH
+		for i, b in ipairs(ui.chatButtons) do
+			b:SetHeight(rowH - 2)
+			b:ClearAllPoints()
+			b:SetPoint("TOPLEFT", list, "TOPLEFT", 1, -(i - 1) * rowH)
+			b.icon:SetSize(icon, icon)
+		end
+	end
+	ui.layoutChatRows()
 
-	-- Transcript: a scrolling stack of message bubbles
-	local scroll = CreateFrame("ScrollFrame", "WoWAIScroll", f, "UIPanelScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", panel, "TOPRIGHT", 8, 0)
-	scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 110)
+	-----------------------------------------------------------------------
+	-- Right: the open chat
+	-----------------------------------------------------------------------
+	-- The message box, with Send at its right end like a messaging app.
+	local comp = CreateFrame("Frame", nil, main)
+	comp:SetPoint("BOTTOMLEFT", side, "BOTTOMRIGHT", 4, 0)
+	comp:SetPoint("BOTTOMRIGHT", main, "BOTTOMRIGHT", 0, 0)
+	comp:SetHeight(COMPOSER_H)
+
+	local SEND_ROOM, CONNECT_ROOM = 40, 104
+	local inputBg = Skin.BoxFrame("Frame", nil, comp, C.input, C.input_edge)
+	inputBg:SetPoint("TOPLEFT", comp, "TOPLEFT", 0, 0)
+	inputBg:SetPoint("BOTTOMRIGHT", comp, "BOTTOMRIGHT", -SEND_ROOM, 0)
+
+	local inScroll = CreateFrame("ScrollFrame", "WoWAIInputScroll", inputBg)
+	inScroll:SetPoint("TOPLEFT", inputBg, "TOPLEFT", 9, -7)
+	inScroll:SetPoint("BOTTOMRIGHT", inputBg, "BOTTOMRIGHT", -14, 7)
+	Skin.ScrollBar(inScroll, 8)
+
+	local input = CreateFrame("EditBox", "WoWAIInput", inScroll)
+	input:SetMultiLine(true)
+	input:SetAutoFocus(false)
+	Skin.SetFont(input, 13, C.text, true)
+	input:SetMaxLetters(0)
+	input:SetSize(500, 36)
+	input:SetScript("OnEnterPressed", function() WoWAI.SendFromInput() end)
+	input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	inScroll:SetScrollChild(input)
+	inScroll:HookScript("OnSizeChanged", function(self, width, height)
+		input:SetWidth(width)
+	end)
+	-- Keep the line being typed in view.
+	input:SetScript("OnCursorChanged", function(self, _, y, _, h)
+		local view = inScroll:GetHeight() or 0
+		local at = inScroll:GetVerticalScroll() or 0
+		local lineTop, lineBottom = -(y or 0), -(y or 0) + (h or 0)
+		if lineTop < at then
+			inScroll:SetVerticalScroll(lineTop)
+		elseif lineBottom > at + view then
+			inScroll:SetVerticalScroll(lineBottom - view)
+		end
+	end)
+	inputBg:EnableMouse(true)
+	inputBg:SetScript("OnMouseDown", function() input:SetFocus() end)
+	ui.input = input
+
+	-- A hint while the box is empty and not being typed in.
+	local hint = Skin.Text(inputBg, 12, C.text_faint, true)
+	hint:SetPoint("TOPLEFT", inputBg, "TOPLEFT", 10, -9)
+	hint:SetText("Enter to send")
+	local function Hint()
+		hint:SetShown((input:GetText() or "") == "" and not input:HasFocus())
+	end
+	input:HookScript("OnTextChanged", Hint)
+	input:HookScript("OnEditFocusGained", Hint)
+	input:HookScript("OnEditFocusLost", Hint)
+
+	local send = Skin.IconButton(comp, "send.png", 28, function() WoWAI.SendFromInput() end)
+	send:SetPoint("RIGHT", comp, "RIGHT", -4, 0)
+	send.rest, send.lit = C.accent, C.text
+	Skin.Tint(send.glyph, send.rest)
+	Skin.Tooltip(send, "Send  (Enter)", nil, "ANCHOR_TOP")
+	ui.send = send
+
+	-- Connect stands in for Send until the bridge has been seen (see UpdateConnect).
+	local connect = Skin.TextButton(comp, "Connect", function() WoWAI.Connect() end, CONNECT_ROOM - 8)
+	connect:SetHeight(26)
+	connect:SetPoint("RIGHT", comp, "RIGHT", 0, 0)
+	Skin.Tooltip(connect, "Connect to the bridge", "The bridge must be running on this PC (npm start in wow-ai, or wow-ai in your project). The light turns green once it answers.", "ANCHOR_TOP")
+	connect:Hide()
+	ui.connect = connect
+	-- Connect is wider than Send, so the message box gives it room.
+	function ui.layoutComposer(connected)
+		inputBg:SetPoint("BOTTOMRIGHT", comp, "BOTTOMRIGHT", -(connected and SEND_ROOM or CONNECT_ROOM), 0)
+	end
+
+	-- One line of status above the message box, with the few actions that go
+	-- with it at its right end: Clear always, Resend while a message is in
+	-- flight, Reload when the reload path would do something (see UpdateStatus).
+	local statusRow = CreateFrame("Frame", nil, main)
+	statusRow:SetPoint("BOTTOMLEFT", comp, "TOPLEFT", 0, 0)
+	statusRow:SetPoint("BOTTOMRIGHT", comp, "TOPRIGHT", 0, 0)
+	statusRow:SetHeight(STATUS_H)
+
+	local function Action(label, onClick, tip)
+		local b = Skin.TextButton(statusRow, label, onClick, nil, true)
+		b:SetHeight(18)
+		if tip then Skin.Tooltip(b, label, tip, "ANCHOR_TOP") end
+		return b
+	end
+	local clear = Action("Clear", function()
+		local c = ActiveChat()
+		if c then wipe(c.history) end
+		WoWAI.Render()
+	end, "Empty this chat's transcript. The agent's session is kept.")
+	local resend = Action("Resend", function() WoWAI.Resend() end, "Send the waiting message again.")
+	resend:Hide()
+	ui.resend = resend
+	local refresh = Action("Reload", function() SafeReload() end, "Reload the UI to fetch the reply (the fallback path).")
+	refresh:Hide()
+	ui.refresh = refresh
+
+	local status = Skin.Text(statusRow, 10, C.text_dim)
+	status:SetPoint("LEFT", statusRow, "LEFT", 4, 0)
+	status:SetPoint("RIGHT", statusRow, "RIGHT", -70, 0)
+	status:SetWordWrap(false)
+	ui.status = status
+
+	local actions = { clear, resend, refresh }
+	function ui.layoutActions()
+		local x = -2
+		for _, b in ipairs(actions) do
+			b:ClearAllPoints()
+			if b:IsShown() then
+				b:SetPoint("RIGHT", statusRow, "RIGHT", x, 0)
+				x = x - b:GetWidth() - 3
+			end
+		end
+		status:SetPoint("RIGHT", statusRow, "RIGHT", x - 4, 0)
+	end
+	ui.layoutActions()
+
+	-- Transcript: a scrolling stack of message bubbles, in its own sunken panel.
+	local pane = Skin.Inset(main)
+	pane:SetPoint("TOPLEFT", side, "TOPRIGHT", 4, 0)
+	pane:SetPoint("RIGHT", main, "RIGHT", 0, 0)
+	pane:SetPoint("BOTTOM", statusRow, "TOP", 0, 1)
+
+	local scroll = CreateFrame("ScrollFrame", "WoWAIScroll", pane)
+	scroll:SetPoint("TOPLEFT", pane, "TOPLEFT", 8, -8)
+	scroll:SetPoint("BOTTOMRIGHT", pane, "BOTTOMRIGHT", -16, 6)
+	Skin.ScrollBar(scroll, 11)
 	ui.scroll = scroll
 
 	local content = CreateFrame("Frame", "WoWAIContent", scroll)
@@ -2743,84 +3105,43 @@ local function BuildUI()
 	scroll:SetScrollChild(content)
 	ui.content = content
 	ui.bubbles = {}
-	scroll:HookScript("OnSizeChanged", function(self, w, h)
+	scroll:HookScript("OnSizeChanged", function(self, width, height)
 		if ui.frame:IsShown() then WoWAI.Render() end
 	end)
 
-	-- Input box, with Send docked at its right end like a messaging app.
-	local SEND_W = 84
-	local inputBg = CreateFrame("Frame", nil, f, "BackdropTemplate")
-	inputBg:SetPoint("BOTTOMLEFT", panel, "BOTTOMRIGHT", 8, 0)
-	inputBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14 - SEND_W - 6, 50)
-	inputBg:SetHeight(54)
-	inputBg:SetBackdrop({
-		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		tile = true, tileSize = 16, edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	inputBg:SetBackdropColor(0, 0, 0, 0.6)
-	inputBg:SetBackdropBorderColor(0.5, 0.5, 0.5, 1)
-
-	local inScroll = CreateFrame("ScrollFrame", "WoWAIInputScroll", inputBg, "UIPanelScrollFrameTemplate")
-	inScroll:SetPoint("TOPLEFT", inputBg, "TOPLEFT", 8, -6)
-	inScroll:SetPoint("BOTTOMRIGHT", inputBg, "BOTTOMRIGHT", -24, 6)
-
-	local input = CreateFrame("EditBox", "WoWAIInput", inScroll)
-	input:SetMultiLine(true)
-	input:SetAutoFocus(false)
-	input:SetFontObject(ChatFontNormal)
-	input:SetMaxLetters(0)
-	input:SetSize(500, 40)
-	input:SetScript("OnEnterPressed", function() WoWAI.SendFromInput() end)
-	input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-	inScroll:SetScrollChild(input)
-	inScroll:HookScript("OnSizeChanged", function(self, w, h)
-		input:SetWidth(w)
-	end)
-	inputBg:SetScript("OnMouseDown", function() input:SetFocus() end)
-	ui.input = input
-
-	-- Send sits to the right of the input box, vertically centred on it.
-	local send = MakeButton(f, "Send", SEND_W, WoWAI.SendFromInput)
-	send:SetHeight(30)
-	send:SetPoint("LEFT", inputBg, "RIGHT", 6, 0)
-	ui.send = send
-
-	-- Connect stands in for Send until the bridge has been seen (see UpdateConnect).
-	local connect = MakeButton(f, "Connect", SEND_W, WoWAI.Connect)
-	connect:SetHeight(30)
-	connect:SetPoint("LEFT", inputBg, "RIGHT", 6, 0)
-	connect:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip:SetText("Connect to the bridge")
-		GameTooltip:AddLine("The bridge must be running on this PC (npm start in wow-ai, or wow-ai in your project). The light turns green once it answers.", 0.8, 0.8, 0.8, true)
-		GameTooltip:Show()
-	end)
-	connect:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	connect:Hide()
-	ui.connect = connect
-
-	-- Reload is the fallback transport's button; it sits apart on the right and
-	-- only shows when a reload would do something (see UpdateStatus).
-	local refresh = MakeButton(f, "Reload", 70, function() SafeReload() end)
-	refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -24, 16)
-	refresh:Hide()
-	ui.refresh = refresh
-
-	-- Bottom row: Clear, plus Resend while a message is in flight. Rename, Folder
-	-- and Delete live on each chat row in the left panel.
-	local clear = MakeButton(f, "Clear", 60, function()
-		local c = ActiveChat()
-		if c then wipe(c.history) end
-		WoWAI.Render()
-	end)
-	clear:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 16)
-
-	local resend = MakeButton(f, "Resend", 70, WoWAI.Resend)
-	resend:SetPoint("LEFT", clear, "RIGHT", 6, 0)
-	resend:Hide()
-	ui.resend = resend
+	-- What the transcript gives way to while the bridge has not been seen: what
+	-- the bridge is, and the three steps that start it (see UpdateConnect).
+	local card = CreateFrame("Frame", nil, pane)
+	card:SetPoint("TOPLEFT", pane, "TOPLEFT", 8, -8)
+	card:SetPoint("BOTTOMRIGHT", pane, "BOTTOMRIGHT", -8, 8)
+	card:Hide()
+	ui.connectCard = card
+	local cardIcon = Skin.RoundIcon(card, 44)
+	cardIcon:SetPoint("TOP", card, "TOP", 0, -14)
+	cardIcon.icon:SetTexture(Skin.IconPath("Trade_Engineering"))
+	local cardTitle = Skin.Text(card, 16, C.gold)
+	cardTitle:SetPoint("TOP", cardIcon, "BOTTOM", 0, -8)
+	cardTitle:SetText("Not connected to the bridge")
+	local cardText = Skin.Text(card, 12, C.text, true)
+	cardText:SetPoint("TOPLEFT", card, "TOPLEFT", 36, -96)
+	cardText:SetPoint("TOPRIGHT", card, "TOPRIGHT", -36, -96)
+	cardText:SetWordWrap(true)
+	cardText:SetSpacing(2)
+	cardText:SetText("WoW AI reaches your coding agent through the bridge, a small program that runs in a terminal on this PC. The game has not heard from it.\n\n"
+		.. "|cffffd1001.|r  Open a terminal in the wow-ai folder.\n"
+		.. "|cffffd1002.|r  Run  |cffffd100npm start|r  and leave that window open.\n"
+		.. "|cffffd1003.|r  Click Connect.\n\n"
+		.. "|cffaaaaaaFirst time? The agent (Claude Code, Codex, ...) must be installed and logged in: run it once by itself in a terminal.|r")
+	local cardConnect = Skin.TextButton(card, "Connect", function() WoWAI.Connect() end, 150)
+	cardConnect:SetHeight(26)
+	cardConnect:SetPoint("TOP", cardText, "BOTTOM", -60, -14)
+	ui.cardConnect = cardConnect
+	local cardAside = Skin.TextButton(card, "Show the chat", function()
+		ui.cardAside = true
+		WoWAI.UpdateConnect()
+	end, 110)
+	cardAside:SetHeight(26)
+	cardAside:SetPoint("LEFT", cardConnect, "RIGHT", 8, 0)
 
 	-- A named, always-present button so a keybinding can click it (see /wow-ai bind).
 	local hotkey = CreateFrame("Button", "WoWAIRefreshButton", UIParent)
@@ -2835,17 +3156,11 @@ local function BuildUI()
 		end
 	end)
 
-	local cwd = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	cwd:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 4)
-	cwd:SetPoint("RIGHT", f, "RIGHT", -30, 0)
-	cwd:SetJustifyH("LEFT")
-	cwd:SetWordWrap(false)
-	ui.cwd = cwd
-
-	-- Resize grip
+	-- Resize grip: the chat frame's own corner.
 	local grip = CreateFrame("Button", nil, f)
 	grip:SetSize(16, 16)
-	grip:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -5, 5)
+	grip:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -3, 3)
+	grip:SetFrameLevel((f:GetFrameLevel() or 1) + 20)
 	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
 	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
 	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
@@ -2855,8 +3170,10 @@ local function BuildUI()
 		s.width, s.height = f:GetSize()
 	end)
 
+	-----------------------------------------------------------------------
 	-- Mini bar: what the window collapses into. Click it to expand, drag to move.
-	local m = CreateFrame("Frame", "WoWAIMini", UIParent, "BackdropTemplate")
+	-----------------------------------------------------------------------
+	local m = Skin.BoxFrame("Frame", "WoWAIMini", UIParent, C.popup, C.popup_edge)
 	ui.mini = m
 	m:SetSize(250, 30)
 	if s.miniPoint then
@@ -2864,6 +3181,7 @@ local function BuildUI()
 	else
 		m:SetPoint("TOP", UIParent, "TOP", 0, -40)
 	end
+	m:SetScale(s.scale or 1)
 	m:SetFrameStrata("DIALOG")
 	m:SetMovable(true)
 	m:SetClampedToScreen(true)
@@ -2884,23 +3202,19 @@ local function BuildUI()
 			WoWAI.Minimize(false)
 		end
 	end)
-	m:SetBackdrop(BACKDROP)
-	m:SetBackdropColor(0.05, 0.05, 0.07, 0.95)
-	m:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
 	m:Hide()
 
 	local miniDotHolder, miniDot = MakeDot(m)
 	miniDotHolder:SetPoint("LEFT", m, "LEFT", 9, 0)
 	ui.miniDot = miniDot
 
-	local mlabel = m:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	local mlabel = Skin.Text(m, 12, C.gold)
 	mlabel:SetPoint("LEFT", miniDotHolder, "RIGHT", 6, 0)
 	mlabel:SetText("WoW AI")
 
-	local badge = m:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local badge = Skin.Text(m, 11, C.text)
 	badge:SetPoint("LEFT", mlabel, "RIGHT", 8, 0)
-	badge:SetPoint("RIGHT", m, "RIGHT", -26, 0)
-	badge:SetJustifyH("LEFT")
+	badge:SetPoint("RIGHT", m, "RIGHT", -28, 0)
 	badge:SetWordWrap(false)
 	ui.miniBadge = badge
 
@@ -2921,22 +3235,18 @@ local function BuildUI()
 	end)
 	if ok then ui.miniPulse = pulse end
 
-	local mclose = CreateFrame("Button", nil, m, "UIPanelCloseButton")
+	local mclose = Skin.Frame("Button", nil, m, "UIPanelCloseButton")
 	mclose:SetSize(24, 24)
 	mclose:SetPoint("RIGHT", m, "RIGHT", -2, 0)
 	mclose:SetScript("OnClick", function() WoWAI.Toggle(false) end)
-	mclose:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-		GameTooltip:SetText("Quit: hide completely (/wow-ai brings it back)")
-		GameTooltip:Show()
-	end)
-	mclose:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	Skin.Tooltip(mclose, "Quit: hide completely (/wow-ai brings it back)", nil, "ANCHOR_LEFT")
 end
 
 function WoWAI.Toggle(show)
 	if not ui.frame then return end
 	if show == nil then show = not ui.frame:IsShown() end
 	if show then
+		if ui.showingSettings and not ui.openingSettings then WoWAI.ToggleSettings(false) end
 		db.settings.minimized = false
 		local c = ActiveChat()
 		if c then c.unread = 0 end
@@ -2977,6 +3287,7 @@ local HELP = table.concat({
 	"/wow-ai                        toggle the window (/ai, /wowai and the old /wow-claude are the same command)",
 	"/wow-ai mini                   collapse to the small bar (click the bar to expand)",
 	"/wow-ai hide                   hide the window completely",
+	"/wow-ai settings               open the settings panel (the gear in the title bar)",
 	"/ai <text>                         send <text> to the current chat straight from the game chat box (/wow-ai <text> too). A message that starts with a command word is still sent when the rest of the line doesn't fit that command",
 	"/wow-ai reply on|off           /r replies to the agent when it was the last to message you (off by default: while on, /tar and battleground chat are blocked, until off and a /reload)",
 	"/wow-ai echo summary|full|short|off|<chars>   how much of each reply to print in the game chat (summary = the agent's closing TL;DR lines)",
@@ -3023,7 +3334,7 @@ end
 
 local COMMAND_ARGS = {
 	mini = 0, min = 0, hide = 0, quit = 0, help = 0, clear = 0, delete = 0, reset = 0, copy = 0,
-	cancel = 0, resend = 0, reload = 0, refresh = 0, slots = 0, diag = 0,
+	cancel = 0, resend = 0, reload = 0, refresh = 0, slots = 0, diag = 0, settings = 0, options = 0,
 	context = { [""] = true, on = true, off = true }, ctx = { [""] = true, on = true, off = true },
 	mode = { [""] = true, pixel = true, reload = true },
 	signal = { [""] = true, on = true, off = true }, longchat = { [""] = true, on = true, off = true },
@@ -3161,6 +3472,8 @@ SlashCmdList["WOWAI"] = function(msg)
 		WoWAI.ArmAutoRefresh()
 	elseif cmd == "hide" or cmd == "quit" then
 		WoWAI.Toggle(false)
+	elseif cmd == "settings" or cmd == "options" then
+		WoWAI.ToggleSettings(true)
 	elseif cmd == "macro" and rest == "undo" then
 		WoWAI.UndoMacro()
 	elseif cmd == "copy" then
@@ -3271,6 +3584,386 @@ SlashCmdList["WOWAI"] = function(msg)
 end
 
 ---------------------------------------------------------------------------
+-- Settings panel
+---------------------------------------------------------------------------
+
+-- The gear in the title bar swaps the chats for this panel: pages on the left,
+-- their options on the right. Every option is one that already had a slash
+-- command; both write the same field of db.settings and do the same follow-up.
+-- Row kinds: "toggle" (get/set a boolean), "choice" (options = { { value,
+-- label }, ... }), "slider" (min, max, step, fmt, and apply() on release for
+-- changes too jumpy to make while dragging) and "note" (text() only).
+local SETTINGS_NAV_W = 176
+
+-- What changed, newest first: the "What's new" page. One short line per thing
+-- a player would notice; CHANGELOG.md has the rest.
+local WHATS_NEW = {
+	{ "0.6.0", {
+		"A new window in the game's own style: the open chat's icon in the corner, a chat list with icons, and message bubbles.",
+		"Every chat wears an icon that fits what it is about, chosen by the agent in its first reply. Right-click a chat and pick Icon to choose another.",
+		"This settings panel, for what used to be slash commands only.",
+		"A clear screen when the bridge is not running, and a warning when the bridge and the addon are different versions.",
+	} },
+	{ "0.5.2", {
+		"Claude chats see your current level, zone, talents and quests, not the ones from when the chat was created.",
+		"A long quest log or talent list is no longer cut off in the middle of an entry, and the agent is told more of it.",
+		"Chat titles and names in non-Latin scripts are no longer cut through a letter.",
+	} },
+	{ "0.5.1", {
+		"Talents are read from Forever's talent tree, with every talent you bought.",
+		"/r to the agent became opt-in, because it blocked /tar and battleground chat. It is under General.",
+	} },
+	{ "0.5.0", {
+		"Support for the Forever release client.",
+		"The agent can draw routes and marks on your world map, with an arrow to the next stop.",
+		"Ready-made macros: ask for one and the reply gets a Create macro button.",
+		"Linux and macOS support, and two more agents: Antigravity and Hermes.",
+	} },
+}
+local function WhatsNewRows()
+	local rows = {}
+	for _, release in ipairs(WHATS_NEW) do
+		table.insert(rows, { kind = "heading", label = "Version " .. release[1] })
+		for _, line in ipairs(release[2]) do
+			table.insert(rows, { kind = "text", text = "-  " .. line })
+		end
+	end
+	return rows
+end
+
+local SETTINGS_PAGES = {
+	{ name = "General", icon = "nav_general.png", intro = "What the agent is told, and how you reach it.", rows = {
+		{ kind = "toggle", label = "Send game context",
+			desc = "Your character, zone, position, talents, professions and quest log go with your messages, so the agent can answer about the game.",
+			get = function() return db.settings.context end,
+			set = function(v)
+				db.settings.context = v
+				-- Make sure the next record carries the change, hello throttle or not.
+				run.contextSent = nil
+				run.lastHelloAt = nil
+				if WoWAI.IsConnected() then WoWAI.SayHello() end
+			end },
+		{ kind = "toggle", label = "/r answers the agent",
+			desc = "Typing /r replies to the agent when it was the last to message you. While this is on, protected commands typed in chat (/tar, /focus, /cast) and all chat inside battlegrounds are blocked. Turning it off gives /r back at once; the rest takes a /reload.",
+			get = function() return db.settings.replyHook end,
+			set = function(v)
+				db.settings.replyHook = v
+				if v then
+					db.settings.replyNotice = nil
+					HookReplyCommand()
+				end
+			end },
+		{ kind = "toggle", label = "Long messages from the game chat box",
+			desc = "Lets the game's own chat box take 4000 characters, for long /ai messages. Ordinary chat over 255 may be rejected by the server.",
+			get = function() return db.settings.longchat end,
+			set = function(v)
+				db.settings.longchat = v
+				ApplyLongChat()
+			end },
+	} },
+	{ name = "Notifications", icon = "nav_notifications.png", intro = "How you hear about a reply.", rows = {
+		{ kind = "choice", label = "Replies in the game chat",
+			desc = "Summary prints the agent's closing TL;DR lines, Full the whole reply, Short one line. The window always has the whole reply.",
+			options = { { "summary", "Summary" }, { "full", "Full" }, { "short", "Short" }, { "off", "Off" } },
+			get = function()
+				local e = db.settings.echo
+				if e == "summary" or e == "short" or e == "off" then return e end
+				return "full" -- "full", or a number of characters set with /wow-ai echo <n>
+			end,
+			set = function(v) db.settings.echo = v end },
+		{ kind = "toggle", label = "Sound when a reply lands",
+			get = function() return db.settings.sound end,
+			set = function(v) db.settings.sound = v end },
+		{ kind = "toggle", label = "On-screen notice for other chats",
+			desc = "A line in the middle of the screen when a reply lands in a chat you are not looking at.",
+			get = function() return db.settings.notice end,
+			set = function(v) db.settings.notice = v end },
+	} },
+	{ name = "Appearance", icon = "nav_appearance.png", intro = "Colour and size.", rows = {
+		{ kind = "choice", label = "Highlight colour",
+			desc = "The selected chat, your own messages, the unread count and Send.",
+			options = function()
+				local list = {}
+				for _, a in ipairs(Skin.ACCENTS) do table.insert(list, { a.key, a.name }) end
+				return list
+			end,
+			get = function() return db.settings.highlight end,
+			set = function(v)
+				db.settings.highlight = v
+				Skin.SetAccent(v)
+			end },
+		{ kind = "slider", label = "Window size", min = 70, max = 130, step = 5,
+			fmt = function(v) return v .. "%" end,
+			get = function() return math.floor((db.settings.scale or 1) * 100 + 0.5) end,
+			set = function(v) db.settings.scale = v / 100 end,
+			-- On release: rescaling the window under the pointer mid-drag makes the slider jump.
+			apply = function()
+				ui.frame:SetScale(db.settings.scale)
+				ui.mini:SetScale(db.settings.scale)
+			end },
+		{ kind = "slider", label = "Text size", min = 80, max = 150, step = 5,
+			fmt = function(v) return v .. "%" end,
+			get = function() return math.floor((db.settings.textScale or 1) * 100 + 0.5) end,
+			set = function(v) db.settings.textScale = v / 100 end,
+			apply = function()
+				Skin.SetTextScale(db.settings.textScale)
+				ui.layoutChatRows()
+				WoWAI.RefreshSettings()
+			end },
+		{ kind = "slider", label = "Chat icon size", min = 24, max = 48, step = 2,
+			fmt = function(v) return v .. " px" end,
+			get = function() return db.settings.iconSize end,
+			set = function(v) db.settings.iconSize = v end,
+			apply = function()
+				ui.layoutChatRows()
+				WoWAI.RenderChatList()
+			end },
+	} },
+	{ name = "Connection", icon = "nav_behavior.png", intro = "How the game and the bridge talk.", rows = {
+		{ kind = "note", text = function()
+			local _, _, _, _, tip = WoWAI.BridgeState()
+			local versions = "Addon " .. (AddonVersion() ~= "" and AddonVersion() or "?")
+				.. ", bridge " .. ((run.bridgeVersion == "old" and "older, version unknown") or run.bridgeVersion or "not seen yet") .. "."
+			local note = WoWAI.VersionNote(true)
+			return (tip or "") .. "\n" .. versions .. (note and ("\n\n" .. note) or "")
+		end },
+		{ kind = "choice", label = "How replies arrive",
+			desc = "No reload reads replies while you play. Reload fetches them by reloading the UI: the fallback when the bridge cannot see the screen.",
+			options = { { "pixel", "No reload" }, { "reload", "Reload the UI" } },
+			get = function() return db.settings.mode end,
+			set = function(v)
+				db.settings.mode = v
+				WoWAI.UpdateStatus()
+			end },
+		{ kind = "toggle", label = "Sound-file signals",
+			desc = "Lets the game notice a reply the moment it is ready, between its regular checks.",
+			get = function() return db.settings.signal end,
+			set = function(v) db.settings.signal = v end },
+		{ kind = "toggle", label = "Reload by itself while waiting",
+			desc = "Reload mode only: the next key you press after the wait below reloads the UI to check for the reply.",
+			get = function() return db.settings.autoRefresh end,
+			set = function(v)
+				db.settings.autoRefresh = v
+				WoWAI.UpdateStatus()
+				WoWAI.ArmAutoRefresh()
+			end },
+		{ kind = "slider", label = "Wait between reloads", min = 5, max = 120, step = 5,
+			fmt = function(v) return v .. " s" end,
+			get = function() return db.settings.interval end,
+			set = function(v)
+				db.settings.interval = v
+				WoWAI.ArmAutoRefresh()
+			end },
+	} },
+	{ name = "What's new", icon = "nav_notifications.png", news = true, intro = "What changed in each version.", rows = WhatsNewRows() },
+}
+
+local function BuildSettings()
+	local C = Skin.C
+	local panel = CreateFrame("Frame", "WoWAISettings", ui.frame)
+	panel:SetAllPoints(ui.main)
+	panel:Hide()
+	ui.settings = panel
+
+	local nav = Skin.Inset(panel)
+	nav:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+	nav:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0)
+	nav:SetWidth(SETTINGS_NAV_W)
+
+	local back = Skin.TextButton(nav, "Back to chats", function() WoWAI.ToggleSettings(false) end, SETTINGS_NAV_W - 24)
+	back:SetPoint("TOP", nav, "TOP", 0, -8)
+
+	local reset = Skin.TextButton(nav, "Reset window", function()
+		local s = db.settings
+		s.point, s.relPoint, s.x, s.y = nil, nil, nil, nil
+		s.width, s.height, s.scale = 780, 500, 1
+		ui.frame:ClearAllPoints()
+		ui.frame:SetPoint("CENTER")
+		ui.frame:SetSize(s.width, s.height)
+		ui.frame:SetScale(1)
+		ui.mini:SetScale(1)
+		WoWAI.RefreshSettings()
+	end, SETTINGS_NAV_W - 24)
+	reset:SetPoint("BOTTOM", nav, "BOTTOM", 0, 10)
+	Skin.Tooltip(reset, "Reset window", "Back to the middle of the screen at its first size.", "ANCHOR_RIGHT")
+
+	local pane = Skin.Inset(panel)
+	pane:SetPoint("TOPLEFT", nav, "TOPRIGHT", 4, 0)
+	pane:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0)
+	local body = CreateFrame("ScrollFrame", nil, pane)
+	body:SetPoint("TOPLEFT", pane, "TOPLEFT", 18, -14)
+	body:SetPoint("BOTTOMRIGHT", pane, "BOTTOMRIGHT", -24, 10)
+	Skin.ScrollBar(body, 14)
+
+	panel.pages, panel.navItems, panel.controls = {}, {}, {}
+	local function ShowPage(index)
+		panel.page = index
+		for i, page in ipairs(panel.pages) do page:SetShown(i == index) end
+		body:SetScrollChild(panel.pages[index])
+		body:SetVerticalScroll(0)
+		for i, item in ipairs(panel.navItems) do
+			local on = i == index
+			item.selected:SetShown(on)
+			Skin.TextColor(item.label, on and C.gold or C.text)
+			Skin.Tint(item.glyph, on and C.gold or C.text_dim)
+		end
+	end
+
+	-- Lay one page out top to bottom. Its width follows the window, so this
+	-- runs again whenever the panel is resized.
+	local function Layout(page)
+		local width = math.max(260, (body:GetWidth() or 400))
+		page:SetWidth(width)
+		local y = 0
+		for _, row in ipairs(page.rows) do
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -y)
+			row:SetWidth(width)
+			local h = 0
+			if row.label then
+				h = 16
+				if row.below then
+					row.below:SetWidth(width)
+					h = h + 8 + row.below:GetHeight()
+				end
+			end
+			if row.desc then
+				row.desc:SetWidth(width - (row.side and 44 or 0))
+				row.desc:ClearAllPoints()
+				row.desc:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -(h + (h > 0 and 6 or 0)))
+				h = h + (h > 0 and 6 or 0) + (row.desc:GetStringHeight() or 12)
+			end
+			row:SetHeight(h)
+			y = y + h + (row.gap or 22)
+		end
+		page:SetHeight(math.max(1, y))
+	end
+
+	for index, spec in ipairs(SETTINGS_PAGES) do
+		local item = CreateFrame("Button", nil, nav)
+		item:SetSize(SETTINGS_NAV_W - 10, 28)
+		item:SetPoint("TOPLEFT", nav, "TOPLEFT", 5, -40 - (index - 1) * 30)
+		item.selected = Skin.ListArt(item)
+		item.glyph = item:CreateTexture(nil, "ARTWORK")
+		item.glyph:SetSize(16, 16)
+		item.glyph:SetPoint("LEFT", item, "LEFT", 10, 0)
+		item.glyph:SetTexture(Skin.MEDIA .. spec.icon)
+		item.label = Skin.Text(item, 12, C.text)
+		item.label:SetPoint("LEFT", item.glyph, "RIGHT", 10, 0)
+		item.label:SetText(spec.name)
+		item:SetScript("OnClick", function() ShowPage(index) end)
+		panel.navItems[index] = item
+
+		local page = CreateFrame("Frame", nil, body)
+		page:SetSize(400, 1)
+		page.rows = {}
+		local function Row()
+			local row = CreateFrame("Frame", nil, page)
+			table.insert(page.rows, row)
+			return row
+		end
+		-- The page's own heading line.
+		local introRow = Row()
+		introRow.desc = Skin.Text(introRow, 11, C.text_dim)
+		introRow.desc:SetText(spec.intro)
+		introRow.desc:SetWordWrap(true)
+		for _, r in ipairs(spec.rows) do
+			local row = Row()
+			if r.kind == "note" then
+				row.desc = Skin.Text(row, 11, C.text_system)
+				row.desc:SetWordWrap(true)
+				row.note = r.text
+			elseif r.kind == "heading" then
+				row.label = Skin.Text(row, 13, C.gold)
+				row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+				row.label:SetText(r.label)
+				row.gap = 8
+			elseif r.kind == "text" then
+				row.desc = Skin.Text(row, 11, C.text)
+				row.desc:SetText(r.text)
+				row.desc:SetWordWrap(true)
+				row.gap = 7
+			else
+				row.label = Skin.Text(row, 12, C.gold)
+				row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+				row.label:SetText(r.label)
+				local control
+				if r.kind == "toggle" then
+					control = Skin.Toggle(row, function() return r.get() and true or false end, r.set)
+					control:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, 6)
+					row.side = control
+				elseif r.kind == "choice" then
+					local options = type(r.options) == "function" and r.options() or r.options
+					control = Skin.Choice(row, options, r.get, r.set, 360)
+					control:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -24)
+					row.below = control
+				elseif r.kind == "slider" then
+					control = Skin.Slider(row, r.min, r.max, r.step, r.get, r.set, r.fmt, 360)
+					control:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -18)
+					control.onRelease = r.apply
+					row.below = control
+				end
+				table.insert(panel.controls, control)
+				if r.desc then
+					row.desc = Skin.Text(row, 10, C.text_dim)
+					row.desc:SetText(r.desc)
+					row.desc:SetWordWrap(true)
+				end
+			end
+		end
+		page:Hide()
+		panel.pages[index] = page
+	end
+
+	-- Bring every control in line with db.settings (a slash command may have
+	-- changed one while the panel was closed) and lay the pages out again.
+	function WoWAI.RefreshSettings()
+		for _, control in ipairs(panel.controls) do control:Refresh() end
+		for _, page in ipairs(panel.pages) do
+			for _, row in ipairs(page.rows) do
+				if row.note then row.desc:SetText(row.note()) end
+			end
+			Layout(page)
+		end
+	end
+	body:HookScript("OnSizeChanged", function()
+		if panel:IsShown() then WoWAI.RefreshSettings() end
+	end)
+	panel.ShowPage = ShowPage
+	ShowPage(1)
+end
+
+function WoWAI.ToggleSettings(show)
+	if not ui.frame then return end
+	if not ui.settings then BuildSettings() end
+	if show == nil then show = not ui.settings:IsShown() end
+	if show and not ui.frame:IsShown() then
+		-- Opening the window by itself would put the settings away again.
+		ui.openingSettings = true
+		WoWAI.Toggle(true)
+		ui.openingSettings = nil
+	end
+	ui.settings:SetShown(show)
+	ui.main:SetShown(not show)
+	ui.showingSettings = show or nil
+	if show then
+		-- After an update the panel opens on what changed, once.
+		if run.news then
+			run.news = nil
+			db.settings.seenVersion = AddonVersion()
+			for index, page in ipairs(SETTINGS_PAGES) do
+				if page.news then ui.settings.ShowPage(index) end
+			end
+		end
+		WoWAI.RefreshSettings()
+		WoWAI.UpdateStatus()
+	else
+		-- The highlight colour or the text size may have changed.
+		WoWAI.Render()
+	end
+end
+
+---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
 
@@ -3325,6 +4018,10 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		WoWAI.UpdateDot()
 		if db.settings.longchat then ApplyLongChat() end
 		HookReplyCommand()
+		if AddonVersion() ~= "" and db.settings.seenVersion ~= AddonVersion() then
+			run.news = true
+			print("|cff66ccff[WoW AI]|r updated to " .. AddonVersion() .. ". See what changed: /wow-ai settings")
+		end
 		C_Timer.NewTicker(TICK_SECONDS, Tick)
 		C_Timer.After(3, WoWAI.SayHello)
 	elseif event == "UPDATE_MACROS" then

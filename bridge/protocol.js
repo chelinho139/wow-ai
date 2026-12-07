@@ -214,8 +214,39 @@ const MACRO_HINT = [
   'The addon shows the player a button that creates the macro (or updates one with the same name) and puts it on their cursor. Explain outside the block what it does. Avoid /run and /script unless asked; the player is warned about them.',
 ];
 
-function systemPrompt(ctx, primer) {
+// Each chat wears an icon in the game (addon/WoWAI/Skin.lua, ICON_KINDS: the same
+// keys, in the same order). The addon guesses one from the words of the first
+// message; the agent, which knows what the chat is really about, names the kind
+// at the end of its first reply and the bridge passes it on.
+const ICON_KINDS = [
+  ['macro', 'macros and keybinds'], ['code', 'code, addons, scripts, bugs'], ['talents', 'talents and builds'],
+  ['fishing', 'fishing'], ['cooking', 'cooking and food'], ['mount', 'mounts and riding'], ['pet', 'pets'],
+  ['pvp', 'PvP, arenas, battlegrounds'], ['dungeon', 'dungeons, raids, bosses'], ['gather', 'mining, herbalism, skinning'],
+  ['profession', 'crafting professions and recipes'], ['gold', 'gold, prices, the auction house, farming'],
+  ['gear', 'gear, items, upgrades'], ['quest', 'quests'], ['map', 'routes, leveling, where things are'], ['heal', 'healing'],
+  ['magic', 'spells and casting'], ['combat', 'fighting, rotations, damage'], ['social', 'guild, friends, groups'],
+  ['lore', 'lore and story'], ['other', 'anything else'],
+];
+const ICON_HINT = [
+  'Each chat wears a small icon in the game. End your FIRST reply in a conversation, and only the first, with one last line after the TL;DR block, of the form "ICON: <kind>", naming the kind that fits what the conversation is about: '
+    + ICON_KINDS.map(([key, what]) => `${key} (${what})`).join(', ') + '. The line is removed before the user sees the reply.',
+];
+
+// Take the "ICON: <kind>" line off the end of a reply. The line goes whether or
+// not the kind is one we know; an unknown kind just leaves the icon as it was.
+const ICON_RE = /(?:^|\n)[ \t]*(?:\*\*|`)?ICON:[ \t]*`?([A-Za-z_-]+)`?(?:\*\*)?[ \t]*$/i;
+function splitIcon(text) {
+  const full = String(text || '').replace(/\s+$/, '');
+  const m = full.match(ICON_RE);
+  if (!m) return { text: String(text || ''), icon: '' };
+  const kind = m[1].toLowerCase();
+  return { text: full.slice(0, m.index).replace(/\s+$/, ''), icon: ICON_KINDS.some(([key]) => key === kind) ? kind : '' };
+}
+
+// opts.icon: also ask for the chat's icon (a new session only: see ICON_HINT).
+function systemPrompt(ctx, primer, opts) {
   const lines = [...REPLY_FORMAT];
+  if (opts && opts.icon) lines.push('', ...ICON_HINT);
   const text = String(ctx || '').trim();
   if (text) {
     lines.push('',
@@ -311,6 +342,7 @@ function luaTable(globalName, records, opts = {}) {
     `${globalName} = {`,
     `\tts = ${luaStr(new Date(now).toISOString())},`,
     `\tnow = ${Math.floor(now / 1000)},`,
+    `\tversion = ${luaStr(opts.version || '')},`,
     `\tcwd = ${luaStr(opts.cwd || '')},`,
     `\tagent = ${luaStr(opts.agent || '')},`,
     `\tagents = { ${agents.map(luaStr).join(', ')} },`,
@@ -326,6 +358,7 @@ function luaTable(globalName, records, opts = {}) {
     lines.push(`\t\t\tsession = ${luaStr(r.session || '')},`);
     lines.push(`\t\t\tagent = ${luaStr(r.agent || '')},`);
     if (r.summary) lines.push(`\t\t\tsummary = ${luaStr(r.summary)},`);
+    if (r.icon) lines.push(`\t\t\ticon = ${luaStr(r.icon)},`);
     if (Array.isArray(r.denied) && r.denied.length) {
       lines.push(`\t\t\tdenied = { ${r.denied.map(luaStr).join(', ')} },`);
     }
@@ -549,7 +582,7 @@ module.exports = {
   fromHex, pad3, slotNumber, chatKey, sessKey,
   alreadyHandled, markHandled, pruneStale, MONTH_MS,
   resolveCwd, sameFolder, baseName,
-  parseFlags, jobsFromStrip, parseOutbox, systemPrompt, splitSummary,
+  parseFlags, jobsFromStrip, parseOutbox, systemPrompt, splitSummary, ICON_KINDS, splitIcon,
   ruleFor, describeToolUse,
   luaStr, luaTable, SILENT_WAV,
   MAP_LIMITS, validateMapCommand, newMap, applyMapCommands, extractMapBlocks, parseMapFile, luaMap,
