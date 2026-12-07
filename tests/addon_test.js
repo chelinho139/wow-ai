@@ -220,6 +220,181 @@ test('the game context describes the character and rides on the hello, then only
   assert.ok(vm.evaluate('WoWAIDB.chats[2].history[#WoWAIDB.chats[2].history].text').includes('Game context is ON'));
 });
 
+const CAP = 1400; // CONTEXT_MAX in WoWAI.lua
+
+// A character whose context overflows: `guildBytes` of 2-byte characters in the
+// guild name and a quest log of `quests` entries (every third one ready to turn in).
+// Returns the context as the exact bytes Lua produced, and as text.
+function crowdedContext(guildBytes, quests = 40, lua = '') {
+  const vm = newVM();
+  login(vm);
+  vm.run(`
+    function GetGuildInfo() return string.rep("\\195\\169", ${Math.floor(guildBytes / 2)}) .. "${guildBytes % 2 ? 'x' : ''}", "Member", 1 end
+    C_QuestLog = {
+      GetNumQuestLogEntries = function() return ${quests} end,
+      GetInfo = function(i) return { questID = 10000 + i * 111, isHeader = false } end,
+      IsComplete = function(id) return (id - 10000) / 111 % 3 == 0 end,
+    }
+    ${lua}`);
+  const hex = () => vm.evaluate('(WoWAI.GameContext():gsub(".", function(c) return string.format("%02x", c:byte()) end))');
+  const bytes = Buffer.from(hex(), 'hex');
+  assert.equal(hex(), bytes.toString('hex'), 'the same character gives the same text, so it is not resent');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); // throws on a split character
+  const ids = Array.from({ length: quests }, (_, k) => 10000 + (k + 1) * 111 + ((k + 1) % 3 === 0 ? '*' : ''));
+  return { bytes: bytes.length, text, ids };
+}
+
+// The guild size that makes the context without a quest log `size` bytes long.
+const guildFor = (size) => size - crowdedContext(2, 0).bytes + 2;
+
+function questIds(text) {
+  const line = text.split('\n').find(l => l.startsWith('Quest log'));
+  return line ? line.slice(line.indexOf(': ') + 2).split(',') : [];
+}
+
+test('the game context stays within its byte cap and the quest log is cut after a whole quest id', () => {
+  const { bytes, text, ids } = crowdedContext(guildFor(CAP - 100));
+  assert.ok(bytes <= CAP && bytes > CAP - 100, `${bytes} bytes: within the cap, using the room it has`);
+  const kept = questIds(text);
+  assert.ok(kept.length > 0 && kept.length < ids.length, `${kept.length} of ${ids.length} quests kept`);
+  assert.deepEqual(kept, ids.slice(0, kept.length), 'a prefix of the log: every id complete, none halved, ready marks intact');
+  assert.ok(!text.endsWith(','), 'no dangling separator');
+});
+
+test('the game context keeps its higher-priority lines intact when the quest log has to give way', () => {
+  const { text } = crowdedContext(guildFor(CAP - 100));
+  assert.deepEqual(text.split('\n').slice(0, 7), [
+    'Game: World of Warcraft: Forever (client 1.60.1.69913, interface 16001)',
+    `Character: Testchar on Test Realm, level 23 Night Elf Hunter (Alliance), guild <${'é'.repeat(guildFor(CAP - 100) / 2)}>`,
+    'Location: Duskwood - Darkshire',
+    'Position: 45.2, 67.8 (map 1431)',
+    'Money: 1g 23s 45c; XP: 1234/5000',
+    'Talents: Beast Mastery 10 / Marksmanship 5 / Survival 0',
+    'Professions: Skinning 75/75, First Aid 40/75',
+  ]);
+  // With a short guild the same lines come first and more of the quest log fits.
+  const small = crowdedContext(10).text;
+  assert.deepEqual(small.split('\n').slice(2, 7), text.split('\n').slice(2, 7));
+  assert.ok(questIds(small).length > questIds(text).length);
+});
+
+test('multibyte names are never split by the byte cap', () => {
+  // A guild longer than the whole cap takes its character line with it: lines are
+  // kept whole or not at all, so no name is left half written.
+  const huge = crowdedContext(CAP + 100);
+  assert.ok(huge.bytes <= CAP);
+  assert.deepEqual(huge.text.split('\n').map(l => l.split(':')[0]), ['Game']);
+  // Even the first line, with nothing before it, is cut on a character boundary.
+  for (const build of ['\\195\\169', '\\226\\130\\172', '\\240\\159\\144\\137']) {
+    const one = crowdedContext(2, 0, `function GetBuildInfo() return "1.0" .. string.rep("${build}", 800), "1", "", 16001 end`);
+    assert.ok(one.bytes <= CAP && one.bytes > CAP - 10, `${one.bytes} bytes`);
+  }
+  // The cut helper itself, at every offset inside 2-, 3- and 4-byte characters.
+  const vm = newVM();
+  for (const [esc, width] of [['\\195\\169', 2], ['\\226\\130\\172', 3], ['\\240\\159\\144\\137', 4]]) {
+    for (let max = 1; max <= width * 3; max++) {
+      const kept = vm.num(`#WoWAI.CutUtf8("a" .. string.rep("${esc}", 3), ${max})`);
+      assert.equal(kept, 1 + Math.floor((max - 1) / width) * width, `${width}-byte character, max ${max}`);
+    }
+  }
+});
+
+test('a context one byte under the cap, or exactly at it, is sent whole; one byte over, only the last list gives way', () => {
+  for (const size of [CAP - 1, CAP]) {
+    const c = crowdedContext(guildFor(size), 0);
+    assert.equal(c.bytes, size);
+    assert.ok(c.text.endsWith('Professions: Skinning 75/75, First Aid 40/75'), `${size}: nothing was cut`);
+  }
+  const over = crowdedContext(guildFor(CAP + 1), 0);
+  assert.ok(over.bytes <= CAP);
+  assert.ok(over.text.endsWith('Professions: Skinning 75/75'), 'cut after a whole entry, not inside "First Aid"');
+});
+
+test('the quest log keeps the most complete entries that fit, and disappears when not even one does', () => {
+  const header = 'Quest log (id, * = ready to turn in): '.length;
+  // size: the context without a quest log; room is what is left after the joining newline.
+  const fit = (ids, room) => {
+    let n = 0;
+    while (n < ids.length && header + ids.slice(0, n + 1).join(',').length <= room) n++;
+    return n;
+  };
+  for (const size of [CAP - 200, CAP - 100, CAP - 44, CAP - 43, CAP - 42, CAP - 37, CAP - 36, CAP - 10]) {
+    const { bytes, text, ids } = crowdedContext(guildFor(size));
+    const room = CAP - size - 1;
+    const kept = questIds(text);
+    assert.ok(bytes <= CAP, `${size}: ${bytes} bytes`);
+    assert.equal(kept.length, fit(ids, room), `${size}: as many whole entries as fit in ${room} bytes`);
+    assert.deepEqual(kept, ids.slice(0, kept.length));
+  }
+  const exactlyOne = crowdedContext(guildFor(CAP - 44));
+  assert.equal(questIds(exactlyOne.text).length, 1, 'room for the label and one id');
+  const none = crowdedContext(guildFor(CAP - 43));
+  assert.ok(!none.text.includes('Quest log'), 'the label alone is not kept');
+  assert.ok(none.text.endsWith('Professions: Skinning 75/75, First Aid 40/75'));
+  assert.ok(!none.text.endsWith('\n') && none.bytes <= CAP);
+});
+
+test('profession names with multibyte characters are cut only after a whole entry', () => {
+  const lua = `function WoWAI.SkillLines() return {
+    { name = "Professions", isHeader = true },
+    { name = "Schm\\195\\164hen", isHeader = false, rank = 75, maxRank = 75 },
+    { name = "\\226\\130\\172\\226\\130\\172\\226\\130\\172", isHeader = false, rank = 1, maxRank = 2 },
+  } end`;
+  const base = crowdedContext(2, 0, lua);
+  assert.ok(base.text.endsWith('Professions: Schmähen 75/75, €€€ 1/2'));
+  // Grow the guild (2 bytes in `base`) until the context is one byte over the cap.
+  const over = crowdedContext(2 + (CAP + 1 - base.bytes), 0, lua);
+  assert.ok(over.bytes <= CAP);
+  assert.ok(over.text.endsWith('Professions: Schmähen 75/75'), 'the second profession is dropped whole');
+});
+
+test('over the cap, the talents shrink to tree totals before the quest log loses anything', () => {
+  // A trait tree with 20 talents bought in Fire, two points each.
+  const tree = `
+    C_ClassTalents = { GetActiveConfigID = function() return 7 end }
+    C_Traits = {
+      GetConfigInfo = function(id) return { ID = id, treeIDs = { 50 } } end,
+      GetGroupDisplayInfoByTreeID = function() return {
+        { groupID = 1, displayName = "Fire", orderIndex = 0 }, { groupID = 2, displayName = "Frost", orderIndex = 1 },
+      } end,
+      GetTreeNodes = function() local t = {} for i = 1, 20 do t[i] = i end return t end,
+      GetNodeInfo = function(configID, nodeID)
+        return { ranksPurchased = 2, activeRank = 2, maxRanks = 2, posX = nodeID, posY = 0, groupIDs = { 1 }, activeEntry = { entryID = nodeID } }
+      end,
+      GetEntryInfo = function(configID, entryID) return { definitionID = entryID } end,
+      GetDefinitionInfo = function(defID) return { overrideName = "Talent Number " .. defID } end,
+    }`;
+  const talents = (text) => text.split('\n').find(l => l.startsWith('Talents: '));
+  const BRIEF = 'Talents: Fire 40 / Frost 0';
+
+  // It all fits: every talent is named and every quest is there.
+  const roomy = crowdedContext(2, 40, tree);
+  assert.ok(roomy.bytes < CAP, `${roomy.bytes} bytes`);
+  assert.ok(talents(roomy.text).startsWith('Talents: Fire 40 (Talent Number 1 2/2, Talent Number 2 2/2, '));
+  assert.ok(talents(roomy.text).endsWith('Talent Number 20 2/2) / Frost 0'));
+  assert.deepEqual(questIds(roomy.text), roomy.ids);
+
+  // Exactly at the cap nothing changes.
+  const exact = crowdedContext(2 + (CAP - roomy.bytes), 40, tree);
+  assert.equal(exact.bytes, CAP);
+  assert.equal(talents(exact.text), talents(roomy.text));
+
+  // One byte over: the talent names go, and with that room the quest log stays whole.
+  const over = crowdedContext(2 + (CAP + 1 - roomy.bytes), 40, tree);
+  assert.equal(talents(over.text), BRIEF);
+  assert.deepEqual(questIds(over.text), over.ids, 'all 40 quests');
+  assert.ok(over.text.includes('\nProfessions: Skinning 75/75, First Aid 40/75\n'));
+
+  // Still over with the totals: now the quest log is cut, after a whole id.
+  const saved = talents(roomy.text).length - BRIEF.length;
+  const crammed = crowdedContext(2 + (CAP + 1 - roomy.bytes) + saved + 10, 40, tree);
+  assert.ok(crammed.bytes <= CAP, `${crammed.bytes} bytes`);
+  assert.equal(talents(crammed.text), BRIEF);
+  const kept = questIds(crammed.text);
+  assert.ok(kept.length > 30 && kept.length < 40, `${kept.length} of 40 quests kept`);
+  assert.deepEqual(kept, crammed.ids.slice(0, kept.length));
+});
+
 test('a shift-clicked link lands in the focused input and is sent as its name plus tooltip', () => {
   const vm = newVM();
   login(vm);

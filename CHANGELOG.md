@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+
+- The game context cap goes from 900 to 1400 bytes: the talent tree added in 0.5.1 names every talent, which left little room for the quest log. When a context is still over the cap, the talents are sent as tree totals (`Fire 31 / Frost 2`) before anything else is cut.
+
+### Fixed
+
+- The byte cap on the game context cut at a byte, so it could halve the last quest id or a multibyte character (an accented guild or zone name) and send invalid UTF-8. The context is now kept line by line in its existing order: the first line that cannot fit, and every line after it, is dropped, except that the quest log and professions are cut after their last complete entry instead. The format of the context is unchanged.
+
 ## [0.5.1] - 2026-12-06
 
 ### Changed
