@@ -36,7 +36,7 @@ Codex also checks `CODEX_BIN` before searching `PATH`, so a newer launcher can o
 - **Permissions:** `permissionMode` and `allowedTools` are Claude's own concepts, passed as they are. Denied tools come back in the result as `permission_denials`; the bridge turns them into rules (`Bash(cargo:*)`, `WebSearch`) for the **Allow & retry** button.
 - **Session:** the `session_id` on the stream; `--resume` on later runs. Claude keeps sessions per folder.
 - **Progress:** one line per `tool_use` block (`edit player.gd`, `$ npm test`, `search: …`) and each text block as a snippet.
-- **Context:** the game context and primer go in as a system prompt, on every run.
+- **Context:** the game context and primer go in as a system prompt. Claude Code keeps the system prompt a session started with and ignores a new one on `--resume` (seen on 2.1.337), so a resumed session also gets the current game context at the top of the message, in a block marked as coming from the bridge.
 
 ## Codex
 

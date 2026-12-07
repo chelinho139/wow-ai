@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude chats knew the character only as it was when the chat was created: level, zone, position, talents and quest log never updated. Claude Code ignores a new system prompt on a resumed session, so the bridge now puts the current game context at the top of each message to a resumed Claude session. Codex and Hermes already got it that way.
+
 ## [0.5.1] - 2026-12-06
 
 ### Changed
