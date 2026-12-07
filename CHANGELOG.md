@@ -4,6 +4,23 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- A new window, drawn with the game's own art in the manner of [WhisperMessenger](https://github.com/F0rty-Tw0/WhisperMessenger)'s Native WoW HUD (MIT; its line icons are in `addon/WoWAI/Media` with its licence): Blizzard's portrait window with the open chat's icon in the corner and its title, agent and folder beside it, sunken panels for the chat list and the transcript, message bubbles with the tooltip border (yours on the right in the highlight colour, the agent's on the left), red panel buttons, and a message box with a send icon. A client without those frame templates gets a plain dark version of the same layout. `addon/WoWAI/Skin.lua` holds the colours and the pieces.
+- Every chat wears an icon, one of the game's own item and spell icons. The addon picks one from the words of the first message (English and Spanish); the agent then names the kind that fits in its first reply (an `ICON: <kind>` line the bridge takes off the reply, asked for on new sessions only). Right-click a chat and pick **Icon...**, or click the picture in the corner, to choose one by hand.
+- A settings panel behind the gear in the title bar (`/wow-ai settings`): game context, `/r` to the agent, the long chat box, replies in the game chat, sound and the on-screen notice (both new), highlight colour, window size, text size, chat icon size, and how replies arrive. Its **What's new** page lists what changed since 0.5.0 and opens by itself once after an update.
+- While the bridge has not been seen, the transcript gives way to a card that says what the bridge is and the three steps that start it, with Connect on it.
+- The bridge puts its version in every slot file, and the addon says so when it differs from its own, in the status line, once in the game chat and under Settings > Connection, with what to run: CurseForge updates the addon but not the bridge.
+
+### Changed
+
+- The chat list shows each chat's last message and how long ago it was, with the unread count as a pill; the trash can appears while the mouse is on the row.
+- Clear, Resend and Reload sit at the right end of the status line, above the message box.
+- The title bar's X hides the window completely, as the mini bar's X does; the dash minimizes, as Esc does.
+- `setup.js` copies the addon's `Media` folder too.
+
 ## [0.5.2] - 2026-12-06
 
 ### Changed
@@ -106,7 +123,8 @@ First public release.
 - `setup.js` installer: finds the client, copies the addon, writes `config.json`, builds the slot pool.
 - Test suite: addon in a Lua VM with a stub client, protocol unit tests, slot-file round trip, codec-to-decoder round trip, and a live inject test.
 
-[Unreleased]: https://github.com/chelinho139/wow-ai/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/chelinho139/wow-ai/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/chelinho139/wow-ai/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/chelinho139/wow-ai/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/chelinho139/wow-ai/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/chelinho139/wow-ai/compare/v0.4.0...v0.5.0
