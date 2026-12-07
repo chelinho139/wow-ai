@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-06
+
 ### Changed
 
 - The game context cap goes from 900 to 1400 bytes: the talent tree added in 0.5.1 names every talent, which left little room for the quest log. When a context is still over the cap, the talents are sent as tree totals (`Fire 31 / Frost 2`) before anything else is cut.
@@ -104,7 +106,8 @@ First public release.
 - `setup.js` installer: finds the client, copies the addon, writes `config.json`, builds the slot pool.
 - Test suite: addon in a Lua VM with a stub client, protocol unit tests, slot-file round trip, codec-to-decoder round trip, and a live inject test.
 
-[Unreleased]: https://github.com/chelinho139/wow-ai/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/chelinho139/wow-ai/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/chelinho139/wow-ai/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/chelinho139/wow-ai/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/chelinho139/wow-ai/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/chelinho139/wow-ai/compare/v0.3.0...v0.4.0
