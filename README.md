@@ -1,7 +1,11 @@
 # wow-ai
 
 <p align="center">
-  <img src="docs/screenshot.jpg" alt="The WoW AI chat window open in Goldshire, with a message on its way to a coding agent" width="900">
+  <img src="docs/screenshot.jpg" alt="The WoW AI window in Booty Bay: a chat list with an icon on every chat, a question with a shift-clicked quest and its tooltip, and Claude's answer, with its summary echoed in the game chat" width="900">
+</p>
+<p align="center">
+  <img src="docs/screenshot-link.jpg" alt="Typing a message with a quest shift-clicked into it" width="445">
+  <img src="docs/screenshot-chat.jpg" alt="A longer answer in the transcript, with the chat's title, agent and folder beside its icon" width="445">
 </p>
 
 Chat with your local coding agents from inside **World of Warcraft: Forever**: [Claude Code](https://claude.com/claude-code), [OpenAI Codex](https://developers.openai.com/codex), [xAI's Grok Build](https://docs.x.ai/build/overview), Google's Antigravity CLI and Hermes Agent. Send a task, go back to questing, get pinged in-game when the answer lands. No alt-tabbing, no `/reload` per message.
