@@ -25,6 +25,9 @@ const BRIDGE = path.join(ROOT, 'bridge');
 const CONFIG = path.join(BRIDGE, 'config.json');
 const EXAMPLE = path.join(BRIDGE, 'config.example.json');
 const { sameFolder } = require(path.join(BRIDGE, 'protocol.js'));
+const PL = require(path.join(BRIDGE, 'platform.js'));
+// WSL: setup and the bridge run in Linux, the game on Windows under /mnt/<drive>.
+const WSL = PL.isWSL();
 
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
@@ -46,10 +49,20 @@ function configuredClient() {
   try { return path.dirname(path.dirname(JSON.parse(fs.readFileSync(CONFIG, 'utf8')).addonDir)); } catch { return null; }
 }
 
+// The beta folder can outlive the beta: Forever goes first.
+const FLAVORS = ['_forever_', '_classic_beta_', '_retail_', '_classic_era_', '_classic_'];
+
 function findClient() {
   if (args.wow) {
-    if (isClient(args.wow)) return args.wow;
-    throw new Error(`--wow "${args.wow}" does not look like a WoW client folder (needs Interface\\ and a game binary)`);
+    // Under WSL a path copied from Explorer (D:\Games\...) means /mnt/d/Games/...
+    const wow = WSL ? PL.toWslPath(args.wow) : args.wow;
+    if (isClient(wow)) return wow;
+    // The "World of Warcraft" folder itself: take the client inside it.
+    for (const flavor of FLAVORS) {
+      if (isClient(path.join(wow, flavor))) return path.join(wow, flavor);
+    }
+    const hint = /\\ /.test(args.wow) ? ' (it contains "\\ ": inside quotes, write the spaces as plain spaces)' : '';
+    throw new Error(`--wow "${args.wow}" does not look like a WoW client folder (needs Interface\\ and a game binary)${hint}`);
   }
   // A re-run stays on its client, unless that's the beta: Forever replaced it.
   const current = configuredClient();
@@ -58,6 +71,8 @@ function findClient() {
   if (process.platform === 'win32') {
     roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, 'D:\\', 'E:\\', 'D:\\Games', 'E:\\Games', 'C:\\Games']
       .filter(Boolean).map(r => path.join(r, 'World of Warcraft'));
+  } else if (WSL) {
+    roots = PL.wslWowRoots();
   } else if (process.platform === 'darwin') {
     roots = ['/Applications/World of Warcraft', path.join(os.homedir(), 'Applications', 'World of Warcraft')];
   } else {
@@ -70,8 +85,7 @@ function findClient() {
   // Tests search a fake install tree and nothing else, never a real game.
   if (process.env.WOWAI_TEST_WOW_ROOT) roots = [process.env.WOWAI_TEST_WOW_ROOT];
   for (const root of roots) {
-    // The beta folder can outlive the beta: Forever goes first.
-    for (const flavor of ['_forever_', '_classic_beta_', '_retail_', '_classic_era_', '_classic_']) {
+    for (const flavor of FLAVORS) {
       const dir = path.join(root, flavor);
       if (isClient(dir)) return dir;
     }
@@ -243,14 +257,14 @@ try {
   console.log(`project  : ${cfg.defaultCwd}  (change with /wow-ai cd in game, or defaultCwd in config.json)`);
   console.log(`agent    : ${cfg.agent} by default (change with /wow-ai agent in game, or "agent" in config.json)`);
   console.log(agentReport(cfg));
-  console.log('slots    : building the reply-slot pool and signal files...');
+  console.log(`slots    : building the reply-slot pool and signal files...${WSL ? ' (about 15,000 files through /mnt: several minutes the first time)' : ''}`);
   const r = spawnSync(process.execPath, [path.join(BRIDGE, 'install-slots.js')], { stdio: 'inherit' });
   if (r.status !== 0) throw new Error('install-slots.js failed');
   console.log(`
 Done. Next:
   1. Fully quit and relaunch World of Warcraft (it only discovers new addon files at launch).
   2. Enable "WoW AI" at the character select AddOns screen (the WoW AI slot ### entries stay enabled).
-  3. Start the bridge:  npm start   (in this terminal${process.platform === 'win32' ? '; bridge\\start-window.cmd opens its own window' : '; on Linux keep the game borderless/windowed and check the capture with: npm run probe'})
+  3. Start the bridge:  npm start   (in this terminal${process.platform === 'win32' ? '; bridge\\start-window.cmd opens its own window' : WSL ? '; under WSL the capture runs through Windows PowerShell, keep the game windowed or borderless' : '; on Linux keep the game borderless/windowed and check the capture with: npm run probe'})
   4. In game:  /wow-ai
 `);
 } catch (e) {

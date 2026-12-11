@@ -30,6 +30,7 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const P = require('./protocol'); // the pure protocol code, unit-tested in tests/bridge_test.js
 const A = require('./agents');   // how each agent is launched and read, unit-tested in tests/agents_test.js
+const PL = require('./platform'); // WSL and the capture command, unit-tested in tests/platform_test.js
 
 const HERE = __dirname;
 const CONFIG_FILE = path.join(HERE, 'config.json');
@@ -737,26 +738,9 @@ function pollSavedVariables() {
   if (job) submit(job);
 }
 
-// Windows: capture.ps1 (GDI). macOS: capture_mac.py (native screencapture). Elsewhere: capture_x11.py (Wine/X11).
+// Windows and WSL: capture.ps1. macOS: capture_mac.py. Elsewhere: capture_x11.py. See platform.js.
 function captureCommand() {
-  if (process.platform === 'win32') {
-    return ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(HERE, 'capture.ps1'),
-      '-Cell', String(cap.cellPx), '-Cells', String(cap.cellsPerRow), '-MaxRows', String(cap.maxRows),
-      '-IntervalMs', String(cap.intervalMs), '-ProcessName', cap.processName, '-ClientFolder', path.basename(CLIENT_DIR)]];
-  }
-  if (process.platform === 'darwin') {
-    const args = [path.join(HERE, 'capture_mac.py'),
-      '--cell', String(cap.cellPx), '--cells', String(cap.cellsPerRow), '--max-rows', String(cap.maxRows),
-      '--interval-ms', String(cap.intervalMs), '--process-name', cap.processName];
-    if (cap.windowName) args.push('--window-name', cap.windowName);
-    return [cap.python || 'python3', args];
-  }
-  const args = [path.join(HERE, 'capture_x11.py'),
-    '--cell', String(cap.cellPx), '--cells', String(cap.cellsPerRow), '--max-rows', String(cap.maxRows),
-    '--interval-ms', String(cap.intervalMs), '--process-name', cap.processName];
-  if (cap.windowName) args.push('--window-name', cap.windowName);
-  if (cap.keepComposited) args.push('--keep-composited');
-  return [cap.python || 'python3', args];
+  return PL.captureCommand(cap, { here: HERE, clientDir: CLIENT_DIR });
 }
 
 function startCapture() {
