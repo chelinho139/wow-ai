@@ -51,7 +51,7 @@ Keys under `capture`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Run `capture.ps1` (Windows), `capture_mac.py` (macOS) or `capture_x11.py` (Linux). With `false` only the reload path works (`/wow-ai mode reload` in game). |
+| `enabled` | `true` | Run `capture.ps1` (Windows, and WSL through Windows PowerShell), `capture_mac.py` (macOS) or `capture_x11.py` (Linux). With `false` only the reload path works (`/wow-ai mode reload` in game). |
 | `processName` | `"Wow"` | The game executable without `.exe`. `setup.js` sets it from the `Wow*.exe` it finds in the client folder (on macOS, from the binary inside the `.app` bundle). On Windows the capture also skips a game running from a different client folder than `addonDir`, because retail's exe has the same name. |
 | `cellPx` | `4` | Pixel size of one strip cell. Must match `CELL` in `addon/WoWAI/Codec.lua`. |
 | `cellsPerRow` | `200` | Cells per strip row. Must match the addon. |
@@ -128,7 +128,7 @@ All of these are gitignored.
 
 | Flag | Meaning |
 |---|---|
-| `--wow "<client folder>"` | The folder containing `Wow*.exe` and `Interface\`, when auto-detection fails. |
+| `--wow "<client folder>"` | The folder containing `Wow*.exe` and `Interface\`, when auto-detection fails. The `World of Warcraft` folder above it works too (the client inside is used). Under WSL a Windows path (`D:\Games\...`) is read as `/mnt/d/Games/...`. |
 | `--project "<dir>"` | Written to `defaultCwd`. Defaults to the folder you ran setup from. |
 | `--account <name>` | Which `WTF\Account\<name>` to use when there are several. |
 

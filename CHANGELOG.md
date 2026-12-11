@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- WSL support: the game on Windows, the bridge and the agents in WSL. `setup.js` finds the client under `/mnt/<drive>` and the bridge captures the window with `capture.ps1` through Windows PowerShell. See [docs/INSTALL-WSL.md](docs/INSTALL-WSL.md).
+- `npm run probe` works on every platform: it uses the same capture as the bridge (`capture.ps1 -Probe` on Windows and WSL) with the settings in `config.json`.
+
+### Changed
+
+- The bridge writes the 200 slot files in parallel and no longer stops reading the game and the agents while it does. A finished reply is signalled only once every slot has it.
+- `setup.js --wow` accepts the `World of Warcraft` folder and uses the client inside it, and says so when a path has `\ ` inside quotes.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
