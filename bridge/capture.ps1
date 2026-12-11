@@ -3,6 +3,9 @@
 # new message to stdout. Started by bridge.js; can also be run by hand.
 #
 #   capture.ps1 -TestImage strip.png    decode a PNG once and exit (used by tests)
+#   capture.ps1 -Probe out.png          save what the capture sees once, say what it decoded, exit
+#   capture.ps1 -ExitWhenStdinCloses    exit once whoever started it closes stdin (the bridge
+#                                       under WSL: a killed bridge must not leave it running)
 
 param(
   [int]$Cell = 4,
@@ -11,7 +14,9 @@ param(
   [int]$IntervalMs = 250,
   [string]$ProcessName = "Wow",
   [string]$ClientFolder = "",
-  [string]$TestImage = ""
+  [string]$TestImage = "",
+  [string]$Probe = "",
+  [switch]$ExitWhenStdinCloses
 )
 
 $ErrorActionPreference = "Continue"
@@ -93,17 +98,61 @@ if ($TestImage -ne "") {
   exit 0
 }
 
+function FindGame {
+  # Retail's exe is also Wow.exe: skip a game running from another client folder.
+  Get-Process $ProcessName -ErrorAction SilentlyContinue | Where-Object {
+    $_.MainWindowHandle -ne 0 -and (-not $ClientFolder -or -not $_.Path -or (Split-Path -Leaf (Split-Path -Parent $_.Path)) -eq $ClientFolder)
+  } | Select-Object -First 1
+}
+
+# The strip's corner of the game window's client area, or $null.
+function Grab($proc, [int]$w, [int]$h) {
+  $hwnd = $proc.MainWindowHandle
+  if ([CapWin]::IsIconic($hwnd)) { return $null }
+  $pt = New-Object CapWin+POINT
+  [void][CapWin]::ClientToScreen($hwnd, [ref]$pt)
+  $bmp = New-Object System.Drawing.Bitmap $w, $h
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  try { $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, $bmp.Size) } catch { $g.Dispose(); $bmp.Dispose(); return $null }
+  $g.Dispose()
+  return $bmp
+}
+
+if ($Probe -ne "") {
+  $proc = FindGame
+  if (-not $proc) { Emit @{ error = "no $ProcessName window found$(if ($ClientFolder) { " in $ClientFolder" })" }; exit 1 }
+  $bmp = Grab $proc ($Cells * $Cell) ($MaxRows * $Cell)
+  if (-not $bmp) { Emit @{ error = "capture failed (is the game minimized?)" }; exit 1 }
+  $bmp.Save($Probe, [System.Drawing.Imaging.ImageFormat]::Png)
+  $msg = Decode $bmp
+  Emit @{ info = "saved $($bmp.Width)x$($bmp.Height) of '$($proc.MainWindowTitle)' to $Probe"; strip = $msg }
+  $bmp.Dispose()
+  exit 0
+}
+
+# A read on stdin completes with 0 bytes once the other end is closed.
+$stdinTask = $null
+if ($ExitWhenStdinCloses) {
+  $stdinStream = [Console]::OpenStandardInput()
+  $stdinBuf = New-Object byte[] 256
+  $stdinTask = $stdinStream.ReadAsync($stdinBuf, 0, $stdinBuf.Length)
+}
+function StdinClosed {
+  if (-not $script:stdinTask -or -not $script:stdinTask.IsCompleted) { return $false }
+  if ($script:stdinTask.IsFaulted -or $script:stdinTask.Result -eq 0) { return $true }
+  $script:stdinTask = $stdinStream.ReadAsync($stdinBuf, 0, $stdinBuf.Length)
+  return $false
+}
+
 $lastId = -1
 $lastWarn = [DateTime]::MinValue
 $proc = $null
 $w = $Cells * $Cell
 $h = $MaxRows * $Cell
 while ($true) {
+  if (StdinClosed) { exit 0 }
   if (-not $proc -or $proc.HasExited) {
-    # Retail's exe is also Wow.exe: skip a game running from another client folder.
-    $proc = Get-Process $ProcessName -ErrorAction SilentlyContinue | Where-Object {
-      $_.MainWindowHandle -ne 0 -and (-not $ClientFolder -or -not $_.Path -or (Split-Path -Leaf (Split-Path -Parent $_.Path)) -eq $ClientFolder)
-    } | Select-Object -First 1
+    $proc = FindGame
     if (-not $proc) {
       Emit @{ info = "waiting for $ProcessName window$(if ($ClientFolder) { " in $ClientFolder" })" }
       Start-Sleep -Seconds 3
@@ -111,29 +160,20 @@ while ($true) {
     }
     Emit @{ info = "attached to '$($proc.MainWindowTitle)' (pid $($proc.Id))" }
   }
-  $hwnd = $proc.MainWindowHandle
-  if ([CapWin]::IsIconic($hwnd)) { Start-Sleep -Milliseconds 1000; continue }
-  $pt = New-Object CapWin+POINT
-  [void][CapWin]::ClientToScreen($hwnd, [ref]$pt)
-  $bmp = New-Object System.Drawing.Bitmap $w, $h
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $ok = $true
-  try { $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, $bmp.Size) } catch { $ok = $false }
-  $g.Dispose()
-  if ($ok) {
-    $msg = Decode $bmp
-    if ($msg -and $msg.error) {
-      # Magic matched but the frame didn't validate: say so, at most every 5 s.
-      if (([DateTime]::Now - $lastWarn).TotalSeconds -ge 5) {
-        $lastWarn = [DateTime]::Now
-        Emit @{ warn = "strip seen but rejected: $($msg.error)" }
-      }
-    } elseif ($msg) {
-      $key = "$($msg.id):$($msg.text)"
-      if ($key -ne $lastId) {
-        $lastId = $key
-        Emit $msg
-      }
+  $bmp = Grab $proc $w $h
+  if (-not $bmp) { Start-Sleep -Milliseconds 1000; continue }
+  $msg = Decode $bmp
+  if ($msg -and $msg.error) {
+    # Magic matched but the frame didn't validate: say so, at most every 5 s.
+    if (([DateTime]::Now - $lastWarn).TotalSeconds -ge 5) {
+      $lastWarn = [DateTime]::Now
+      Emit @{ warn = "strip seen but rejected: $($msg.error)" }
+    }
+  } elseif ($msg) {
+    $key = "$($msg.id):$($msg.text)"
+    if ($key -ne $lastId) {
+      $lastId = $key
+      Emit $msg
     }
   }
   $bmp.Dispose()

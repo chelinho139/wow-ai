@@ -69,34 +69,36 @@ function powershellExe(env = process.env, exists = require('fs').existsSync, mou
   return exists(fixed) ? fixed : 'powershell.exe';
 }
 
-// What to spawn for the screen capture.
+// What to spawn for the screen capture: [command, args, { stdin }].
 //   Windows and WSL: capture.ps1 (GDI), run by Windows PowerShell.
 //   macOS: capture_mac.py (native screencapture). Elsewhere: capture_x11.py (Wine/X11).
-// opts: { here, clientDir, platform, wsl, winPath, powershell }
+// Under WSL the bridge keeps the capture's stdin open and the script exits when
+// it closes: a killed bridge (no chance to kill its child) must not leave a
+// PowerShell running on the Windows side. With opts.probe (a file), the command
+// saves one capture there and exits instead.
+// opts: { here, clientDir, platform, wsl, winPath, powershell, probe }
 function captureCommand(cap, opts) {
-  const { here, clientDir } = opts;
+  const { here, clientDir, probe } = opts;
   const platform = opts.platform || process.platform;
   const wsl = opts.wsl !== undefined ? opts.wsl : isWSL();
   if (platform === 'win32' || wsl) {
-    const script = path.join(here, 'capture.ps1');
+    const winPath = wsl ? (opts.winPath || toWindowsPath) : p => p;
     const exe = wsl ? (opts.powershell || powershellExe()) : 'powershell.exe';
-    return [exe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wsl ? (opts.winPath || toWindowsPath)(script) : script,
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', winPath(path.join(here, 'capture.ps1')),
       '-Cell', String(cap.cellPx), '-Cells', String(cap.cellsPerRow), '-MaxRows', String(cap.maxRows),
-      '-IntervalMs', String(cap.intervalMs), '-ProcessName', cap.processName, '-ClientFolder', path.basename(clientDir)]];
+      '-IntervalMs', String(cap.intervalMs), '-ProcessName', cap.processName, '-ClientFolder', path.basename(clientDir)];
+    if (probe) args.push('-Probe', winPath(probe));
+    else if (wsl) args.push('-ExitWhenStdinCloses');
+    return [exe, args, { stdin: wsl && !probe ? 'pipe' : 'ignore' }];
   }
-  if (platform === 'darwin') {
-    const args = [path.join(here, 'capture_mac.py'),
-      '--cell', String(cap.cellPx), '--cells', String(cap.cellsPerRow), '--max-rows', String(cap.maxRows),
-      '--interval-ms', String(cap.intervalMs), '--process-name', cap.processName];
-    if (cap.windowName) args.push('--window-name', cap.windowName);
-    return [cap.python || 'python3', args];
-  }
-  const args = [path.join(here, 'capture_x11.py'),
+  const mac = platform === 'darwin';
+  const args = [path.join(here, mac ? 'capture_mac.py' : 'capture_x11.py'),
     '--cell', String(cap.cellPx), '--cells', String(cap.cellsPerRow), '--max-rows', String(cap.maxRows),
     '--interval-ms', String(cap.intervalMs), '--process-name', cap.processName];
   if (cap.windowName) args.push('--window-name', cap.windowName);
-  if (cap.keepComposited) args.push('--keep-composited');
-  return [cap.python || 'python3', args];
+  if (!mac && cap.keepComposited) args.push('--keep-composited');
+  if (probe) args.push('--probe', probe);
+  return [cap.python || 'python3', args, { stdin: 'ignore' }];
 }
 
 module.exports = { isWSL, toWslPath, toWindowsPath, wslWowRoots, powershellExe, captureCommand };

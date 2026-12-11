@@ -49,7 +49,7 @@ test('powershellExe: PATH first, then the fixed System32 place', () => {
 const cap = { cellPx: 4, cellsPerRow: 200, maxRows: 48, intervalMs: 250, processName: 'Wow', python: 'python3' };
 
 test('captureCommand: WSL runs capture.ps1 through Windows PowerShell with a Windows path', () => {
-  const [cmd, args] = PL.captureCommand(cap, {
+  const [cmd, args, opts] = PL.captureCommand(cap, {
     here: '/home/me/wow-ai/bridge', clientDir: '/mnt/d/Games/World of Warcraft/_forever_',
     platform: 'linux', wsl: true, powershell: 'powershell.exe', winPath: p => 'WIN:' + p,
   });
@@ -57,6 +57,26 @@ test('captureCommand: WSL runs capture.ps1 through Windows PowerShell with a Win
   assert.equal(args[args.indexOf('-File') + 1], 'WIN:/home/me/wow-ai/bridge/capture.ps1');
   assert.equal(args[args.indexOf('-ProcessName') + 1], 'Wow');
   assert.equal(args[args.indexOf('-ClientFolder') + 1], '_forever_');
+  // A killed bridge closes the pipe; the script exits instead of running on in Windows.
+  assert.ok(args.includes('-ExitWhenStdinCloses'));
+  assert.equal(opts.stdin, 'pipe');
+});
+
+test('captureCommand: native Windows keeps stdin ignored', () => {
+  const [cmd, args, opts] = PL.captureCommand(cap, { here: 'C:\\r\\bridge', clientDir: 'C:\\w\\_forever_', platform: 'win32', wsl: false });
+  assert.equal(cmd, 'powershell.exe');
+  assert.ok(!args.includes('-ExitWhenStdinCloses'));
+  assert.equal(opts.stdin, 'ignore');
+});
+
+test('captureCommand with probe: one capture to a file, on every platform', () => {
+  const wsl = PL.captureCommand(cap, { here: '/r/bridge', clientDir: '/w/_forever_', platform: 'linux', wsl: true,
+    powershell: 'powershell.exe', winPath: p => 'WIN:' + p, probe: '/r/bridge/probe.png' });
+  assert.equal(wsl[1][wsl[1].indexOf('-Probe') + 1], 'WIN:/r/bridge/probe.png');
+  assert.ok(!wsl[1].includes('-ExitWhenStdinCloses'));
+  assert.equal(wsl[2].stdin, 'ignore');
+  const x11 = PL.captureCommand(cap, { here: '/r/bridge', clientDir: '/w/_forever_', platform: 'linux', wsl: false, probe: '/r/p.png' });
+  assert.deepEqual(x11[1].slice(-2), ['--probe', '/r/p.png']);
 });
 
 test('captureCommand: plain Linux keeps the X11 capture, macOS the mac one', () => {

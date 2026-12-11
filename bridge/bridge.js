@@ -230,6 +230,12 @@ function atomicWrite(file, content) {
   fs.renameSync(tmp, file);
 }
 
+async function atomicWriteAsync(file, content) {
+  const tmp = file + '.tmp';
+  await fs.promises.writeFile(tmp, content);
+  await fs.promises.rename(tmp, file);
+}
+
 // Stop a run and whatever it spawned (an npm launcher runs the real binary as a
 // child of its own; on Windows a plain kill would leave that one going).
 function killTree(child) {
@@ -309,8 +315,39 @@ function slotsInstalled() {
 // A missing addon folder (not installed yet, or the game folder moved) must not
 // take the bridge down: capture and agent runs keep working, and the game just
 // won't see replies until `node setup.js` has run and WoW was restarted.
+//
+// The slot files are written in parallel and without blocking: on NTFS, and
+// more so from WSL through /mnt, 200 small writes take most of a second, and
+// the bridge must keep reading the capture and the agents meanwhile. One
+// publish is written at a time; asking during one queues a single follow-up
+// with the latest records. The promise resolves once the files are written, so
+// callers that tell the game to look (the "sig" file) wait for it.
 let warnedNoAddon = false;
+let publishing = null;   // the publish being written
+let publishAgain = null; // { urgent, promise, resolve }: one more, after it
 function publishNow(urgent = true) {
+  if (publishing) {
+    if (!publishAgain) {
+      let resolve;
+      const promise = new Promise(r => { resolve = r; });
+      publishAgain = { urgent, promise, resolve };
+    } else {
+      publishAgain.urgent = publishAgain.urgent || urgent;
+    }
+    return publishAgain.promise;
+  }
+  publishing = writePublish(urgent)
+    .catch(e => log(`publish failed: ${e.message}`))
+    .finally(() => {
+      publishing = null;
+      const next = publishAgain;
+      publishAgain = null;
+      if (next) publishNow(next.urgent).then(next.resolve);
+    });
+  return publishing;
+}
+
+async function writePublish(urgent) {
   lastPublish = Date.now();
   const records = [...live.values()].slice(-30);
   try {
@@ -324,19 +361,22 @@ function publishNow(urgent = true) {
   }
   if (!slotsInstalled()) return;
   const body = slotFile('WoWAI_SlotData', records, urgent);
-  for (let i = 1; i <= SLOTS; i++) {
-    try { atomicWrite(path.join(cfg.addonDir, 'WoWAI_S' + pad3(i), 'Inbox.lua'), body); } catch {}
-  }
   // The restore bundle is large; it rides along once and is then dropped.
   // (The game keeps loading fresh slots until it has read one carrying it.)
   if (pendingRestore) { pendingRestore.published = (pendingRestore.published || 0) + 1; if (pendingRestore.published >= 3) pendingRestore = null; }
+  const writes = [];
+  for (let i = 1; i <= SLOTS; i++) {
+    writes.push(atomicWriteAsync(path.join(cfg.addonDir, 'WoWAI_S' + pad3(i), 'Inbox.lua'), body).catch(() => {}));
+  }
+  await Promise.all(writes);
 }
 
 // Final results publish immediately; progress is throttled. `key` is the chat
-// (record.session is the agent's session id, a different thing).
+// (record.session is the agent's session id, a different thing). Urgent ones
+// return the promise of publishNow.
 function publish(key, record, urgent) {
   live.set(key, record);
-  if (urgent) { if (publishTimer) { clearTimeout(publishTimer); publishTimer = null; } publishNow(); return; }
+  if (urgent) { if (publishTimer) { clearTimeout(publishTimer); publishTimer = null; } return publishNow(); }
   const wait = (cfg.progressWriteMs || 3000) - (Date.now() - lastPublish);
   if (wait <= 0) publishNow(false);
   else if (!publishTimer) publishTimer = setTimeout(() => { publishTimer = null; publishNow(false); }, wait);
@@ -717,11 +757,14 @@ function finish(job, status, text, session, denied) {
     summary = P.stripMacroBlocks(summary);
   }
   noteMessage(job, status === 'done' ? 'assistant' : 'system', status === 'done' ? text : 'Bridge error: ' + text);
-  publish(chatKey(job), { chat: job.chat, id: job.id, status, text, summary, icon, cwd: job.cwd, session, denied, macros, agent: job.agent || '' }, true);
-  signal('sig', job.id, true);
+  const written = publish(chatKey(job), { chat: job.chat, id: job.id, status, text, summary, icon, cwd: job.cwd, session, denied, macros, agent: job.agent || '' }, true);
   log(`#${job.id}${job.session ? '@' + job.session : ''} ${status} (${text.length} chars${summary ? ', summary ' + summary.length : ', no summary'})`);
   drainQueue();
-  if (exitWhenIdle && running.size === 0) process.exit(status === 'done' ? 0 : 1);
+  // The game loads a slot once it sees "sig": only after every slot has the reply.
+  written.then(() => {
+    signal('sig', job.id, true);
+    if (exitWhenIdle && running.size === 0) process.exit(status === 'done' ? 0 : 1);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -744,8 +787,8 @@ function captureCommand() {
 }
 
 function startCapture() {
-  const [cmd, args] = captureCommand();
-  const ps = spawn(cmd, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const [cmd, args, opts] = captureCommand();
+  const ps = spawn(cmd, args, { windowsHide: true, stdio: [opts.stdin, 'pipe', 'pipe'] });
   const rl = readline.createInterface({ input: ps.stdout });
   rl.on('line', (line) => {
     let ev;
