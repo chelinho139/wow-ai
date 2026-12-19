@@ -49,7 +49,7 @@ The bridge drives whichever of these you have installed; each chat can use a dif
 
 ## Requirements
 
-- Windows (NTFS), or Linux with the game under Wine on an **X11** session and python3 (see [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md)), or macOS with a native client and python3
+- Windows (NTFS), or WSL 2 on Windows with the game on Windows (see [docs/INSTALL-WSL.md](docs/INSTALL-WSL.md)), or Linux with the game under Wine on an **X11** session and python3 (see [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md)), or macOS with a native client and python3
 - World of Warcraft: Forever (tested on 1.60.1.69913 and 1.60.1.69977, TOC 16001), **windowed or borderless** (exclusive fullscreen blocks screen capture)
 - [Node.js](https://nodejs.org) 22.2 or newer
 - At least one agent CLI, installed and logged in:
@@ -81,6 +81,19 @@ bridge\start-window.cmd # double-click version: opens its own window
 ```
 
 It restarts itself if it ever crashes. Ctrl+C (or closing the window) stops it. The banner lists every agent with where its executable was found, or what to install.
+
+### Windows with WSL
+
+Game on Windows, bridge and agents in WSL, so chats work on your Linux projects. Details and troubleshooting: [docs/INSTALL-WSL.md](docs/INSTALL-WSL.md). The short version, in WSL:
+
+```bash
+git clone https://github.com/chelinho139/wow-ai
+cd wow-ai
+node setup.js --project ~/path/to/the/project   # finds the client under /mnt/c, /mnt/d...; or pass --wow "/mnt/d/Games/World of Warcraft/_forever_"
+npm start
+```
+
+The bridge captures the window with the Windows `capture.ps1` through WSL interop (no python3 needed) and writes the slot files through `/mnt`. The first `setup.js` run takes several minutes at the slot pool step: that is 15,000 small files crossing into Windows, once.
 
 ### Linux (Wine)
 
@@ -233,6 +246,7 @@ The keys you are most likely to touch. Every key, flag and environment variable 
 ## Troubleshooting
 
 - **Connect says "No answer from the bridge" / light stays red** — is the bridge running? Is the game window on screen and not minimized? Exclusive fullscreen blocks capture. `bridge.log` shows `strip #N` when a message is decoded and `strip seen but rejected: ...` when one is misread.
+- **WSL: `setup.js` sits at the slot pool step for minutes** — expected on the first run (about 15,000 files written through `/mnt`). See [docs/INSTALL-WSL.md](docs/INSTALL-WSL.md) for capture problems under WSL.
 - **Linux: `bridge.log` keeps saying `waiting for Wow window`** — the game isn't running or its window has another name: set `capture.processName` to the exe name, or `capture.windowName` to part of the window title. On Wayland the capture can't see other windows; use an X11 session.
 - **Linux: `npm run probe` shows a black or stale picture** — the compositor is letting the game present on its own. Try `"keepComposited": true` under `capture`, then windowed mode, then `nvidia-settings -a AllowFlipping=0` on NVIDIA; `/wow-ai mode reload` works without any capture.
 - **No herb/ore pins after `/wow-ai map ore`** — `/wow-ai map` says whether the `WoWAI_Nodes` data addon is installed; pins show on zone maps only, and with `filter skill` only what your skill can gather.
@@ -249,6 +263,7 @@ The keys you are most likely to touch. Every key, flag and environment variable 
 - [docs/AGENTS.md](docs/AGENTS.md): each agent's install, how the bridge drives it, permissions per agent, limits, and how to add another
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every config key, command-line flag and environment variable
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pixel strip, slot pool and signal files work, and why
+- [docs/INSTALL-WSL.md](docs/INSTALL-WSL.md): game on Windows, bridge and agents in WSL
 - [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md): Linux + Wine install, and how to check the screen capture
 - [docs/MAP.md](docs/MAP.md): map layers, the navigator and herb/ore nodes
 - [CONTRIBUTING.md](CONTRIBUTING.md): repo layout, running the tests, conventions
@@ -262,7 +277,7 @@ npm test          # everything except the live test; CI runs it on Windows (.git
 npm run test:live # runs the bridge in a sandbox with a real agent call (add -- --agent codex or grok)
 ```
 
-Layout: `addon/WoWAI` is the addon (`WoWAI.lua` the chat and transport, `Map.lua` the map layers, navigator and nodes), `bridge/` the companion (`bridge.js` does I/O and processes, `protocol.js` is the pure part, `agents.js` knows how to launch and read each agent, `capture.ps1` / `capture_x11.py` the screen capture per platform), `docs/` the design and reference, `tests/` the checks (`map_test.js` and `map_addon_test.js` cover the map protocol and `Map.lua` in a Lua VM). After editing the addon, copy it into the game folder (`node setup.js` does that too) and `/reload`. What each test covers, and the conventions for changes, are in [CONTRIBUTING.md](CONTRIBUTING.md).
+Layout: `addon/WoWAI` is the addon (`WoWAI.lua` the chat and transport, `Map.lua` the map layers, navigator and nodes), `bridge/` the companion (`bridge.js` does I/O and processes, `protocol.js` is the pure part, `agents.js` knows how to launch and read each agent, `capture.ps1` / `capture_x11.py` / `capture_mac.py` the screen capture per platform, `platform.js` which one runs and the WSL paths), `docs/` the design and reference, `tests/` the checks (`map_test.js` and `map_addon_test.js` cover the map protocol and `Map.lua` in a Lua VM). After editing the addon, copy it into the game folder (`node setup.js` does that too) and `/reload`. What each test covers, and the conventions for changes, are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 

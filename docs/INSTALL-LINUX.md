@@ -1,5 +1,7 @@
 # Installing on Linux (Wine)
 
+The game running on Windows and the bridge in WSL? That is a different setup: see [INSTALL-WSL.md](INSTALL-WSL.md).
+
 The addon is the same; only the bridge's screen capture differs. On Linux the bridge runs `bridge/capture_x11.py` (python3 + libX11 through ctypes, no packages to install) instead of `capture.ps1`, and writes the slot files straight into the Wine prefix.
 
 ## Requirements

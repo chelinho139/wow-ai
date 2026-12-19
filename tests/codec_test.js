@@ -7,6 +7,7 @@ const fengari = require('fengari');
 const { lua, lauxlib, lualib, to_luastring, to_jsstring } = fengari;
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const { execFileSync } = require('child_process');
+const PL = require('../bridge/platform');
 
 // Windows decodes with capture.ps1; elsewhere the Python decoder stands in, if python3 is there.
 if (process.platform !== 'win32') {
@@ -85,8 +86,14 @@ function decode(file) {
   if (process.platform === 'win32') {
     return [['capture.ps1', last(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', CAPTURE, '-TestImage', file], { encoding: 'utf8' }))]];
   }
-  return [['capture_x11.py', CAPTURE_X11], ['capture_mac.py', CAPTURE_MAC]]
+  const out = [['capture_x11.py', CAPTURE_X11], ['capture_mac.py', CAPTURE_MAC]]
     .map(([name, script]) => [name, last(execFileSync('python3', [script, '--test-image', file], { encoding: 'utf8' }))]);
+  // Under WSL the bridge uses capture.ps1 through Windows PowerShell: check that one too.
+  if (PL.isWSL()) {
+    const win = p => PL.toWindowsPath(p);
+    out.push(['capture.ps1 (WSL)', last(execFileSync(PL.powershellExe(), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', win(CAPTURE), '-TestImage', win(file)], { encoding: 'utf8' }))]);
+  }
+  return out;
 }
 
 const cases = [

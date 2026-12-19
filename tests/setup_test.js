@@ -112,3 +112,30 @@ test('setup installs before the first login and fills the account in later', t =
   setup(s);
   assert.equal(config(s).savedVariablesFile, path.join(forever, 'WTF', 'Account', '1#1', 'SavedVariables', 'WoWAI.lua'));
 });
+
+test('--wow may name the World of Warcraft folder: the client inside it is used', t => {
+  const s = sandbox(t);
+  const forever = client(s, '_forever_', 'Wow.exe', '1#1');
+  setup(s, '--wow', s.wow);
+  assert.equal(config(s).addonDir, path.join(forever, 'Interface', 'AddOns'));
+});
+
+test('a --wow path with "\\ " inside quotes gets a hint', t => {
+  const s = sandbox(t);
+  client(s, '_forever_', 'Wow.exe', '1#1');
+  const env = { ...process.env, WOWAI_TEST_WOW_ROOT: s.wow };
+  const r = spawnSync(process.execPath, ['setup.js', '--wow', s.wow.replace(/ /g, '\\ ')], { cwd: s.repo, env, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /write the spaces as plain spaces/);
+});
+
+test('under WSL, setup installs as usual and keeps the Windows process name', t => {
+  const s = sandbox(t);
+  const forever = client(s, '_forever_', 'Wow.exe', '1#1');
+  const env = { ...process.env, WOWAI_TEST_WOW_ROOT: s.wow, WOWAI_PLATFORM: 'wsl' };
+  const r = spawnSync(process.execPath, ['setup.js', '--project', '.'], { cwd: s.repo, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Windows PowerShell/);
+  assert.equal(config(s).addonDir, path.join(forever, 'Interface', 'AddOns'));
+  assert.equal(config(s).capture.processName, 'Wow');
+});
