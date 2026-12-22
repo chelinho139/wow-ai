@@ -1,20 +1,27 @@
 # wow-ai
 
 <p align="center">
-  <img src="docs/screenshot.jpg" alt="The WoW AI chat window open in Goldshire, with a message on its way to a coding agent" width="900">
+  <img src="docs/screenshot.jpg" alt="The WoW AI window in Booty Bay: a chat list with an icon on every chat, a question with a shift-clicked quest and its tooltip, and Claude's answer, with its summary echoed in the game chat" width="900">
+</p>
+<p align="center">
+  <img src="docs/screenshot-link.jpg" alt="Typing a message with a quest shift-clicked into it" width="445">
+  <img src="docs/screenshot-chat.jpg" alt="A longer answer in the transcript, with the chat's title, agent and folder beside its icon" width="445">
 </p>
 
 Chat with your local coding agents from inside **World of Warcraft: Forever**: [Claude Code](https://claude.com/claude-code), [OpenAI Codex](https://developers.openai.com/codex), [xAI's Grok Build](https://docs.x.ai/build/overview), Google's Antigravity CLI and Hermes Agent. Send a task, go back to questing, get pinged in-game when the answer lands. No alt-tabbing, no `/reload` per message.
 
 - Multiple chats, each its own persistent agent session (like separate terminals), running in parallel. Each chat picks its agent and its folder
+- A window in the game's own style, with message bubbles and an icon on every chat that fits what the chat is about (the agent picks it; right-click a chat to choose another)
+- A settings panel behind the gear: what the agent is told, how replies are announced, colour and sizes, with a What's new page after each update
 - Live progress while the agent works: action count, elapsed time, the files it's editing and commands it's running
-- Replies echoed into the game chat; `/r` replies to the agent when it was the last to message you
+- Replies echoed into the game chat; optionally (`/wow-ai reply on`) `/r` replies to the agent when it was the last to message you
 - The agent knows your character, level, zone, talents, professions and quest log (optional), and you can shift-click items, spells and quests into a message
 - The agent can draw on your world map: numbered routes, quest stops and marks, with a navigator arrow that walks you from stop to stop
 - Herb and ore spawns on the world map, filtered by your gathering skill (`/wow-ai map ore`, `/wow-ai map herb`)
 - Ready-made macros: ask for one and the reply carries a **Create macro** button that saves it and puts it on your cursor, ready to drop on an action bar (`/wow-ai macro undo` reverts it)
 - An **Allow & retry** button when Claude or Grok needs a command outside your allowlist
 - A status light for the bridge, automatic retries, and recovery of your chats (and map layers) if the beta client wipes addon data
+- A notice in game when the addon and the bridge are different versions (CurseForge updates the addon, not the bridge), with what to run
 - Runs on Windows, on Linux with the game under Wine, and on macOS with a native client
 
 Nothing here injects code, reads game memory, or generates input. The addon uses documented addon APIs only; the companion reads your screen and writes ordinary files.
@@ -22,6 +29,9 @@ Nothing here injects code, reads game memory, or generates input. The addon uses
 ## How it works, in one paragraph
 
 WoW addons are sandboxed: no network, no file reads at runtime. Two doors remain. **Out:** the addon draws your message as a strip of colored 4-pixel squares in the top-left corner of the screen; the bridge screen-captures that corner four times a second, decodes it, and runs the chat's agent headless in the chat's folder. **In:** a load-on-demand addon reads its files from disk at the moment it is loaded, so the bridge writes the reply into a pool of 200 pre-made slot addons and the game loads a fresh one from a timer. Cheap "is it ready yet" checks ride on a third trick: an empty `.wav` won't play and a valid one will. Map layers travel the same way: the agent's tools hand them to the bridge, which keeps them versioned and ships them inside the slot files. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MAP.md](docs/MAP.md).
+
+## Curseforge
+Official curseforge addon page: https://www.curseforge.com/wow/addons/ai-agents-chat
 
 ## Agents
 
@@ -89,6 +99,19 @@ The bridge captures the game window through X11 (`bridge/capture_x11.py`, no pac
 
 Same commands as Linux: `node setup.js --project <dir>` (it looks for the client under `/Applications/World of Warcraft` and `~/Applications/World of Warcraft`; pass `--wow "<client folder>"` otherwise), then `npm start`. The bridge captures the game window with `bridge/capture_mac.py`, which needs only python3: it finds the window through System Events and grabs its top-left corner with the built-in `screencapture`. The first run asks for two permissions in System Settings, **Automation** (System Events) and **Screen Recording**, for the terminal the bridge runs in. `npm run probe:mac` saves what the capture sees to `bridge/probe.png` and says whether it decoded the strip.
 
+### Moving from the beta to the Forever release
+
+The release client lives in `_forever_` and its exe is `Wow.exe` (the beta's were `_classic_beta_` and `WowB.exe`). An install from the beta needs one step:
+
+```
+git pull
+node setup.js
+```
+
+It moves `bridge/config.json` to `_forever_` (the paths and the process name; your other settings stay) and installs the addon and its slots there. It works before your first login, so you can do it ahead of launch. The beta folder is left alone.
+
+Then fully quit and relaunch the game, and enable "WoW AI" at the character select AddOns screen. Your chats come back from the bridge's `transcripts.json` the first time the addon talks to it.
+
 ### Upgrading from wow-claude
 
 This project used to be called wow-claude, with a `WoWClaude` addon and a `/wow-claude` command. `git pull` (or clone the new name) and run `node setup.js` again: it copies your chats and settings from the old addon's saved data, removes the old `WoWClaude` addon and its slot folders so the two don't fight over `/ai` and `/r`, and rewrites the paths and the Claude settings in `bridge/config.json` into the new layout. Then quit and relaunch WoW. If you had installed the command, run `npm unlink -g wow-claude` and `npm link` again, and re-do `/wow-ai bind <key>` if you had a hotkey. Your agent sessions carry on: the bridge keeps them per chat.
@@ -120,7 +143,8 @@ Right-clicking a chat in the left panel opens a small menu with **Rename...**, *
 |---|---|
 | `/wow-ai` | toggle the window (`/ai`, `/wowai` and the old `/wow-claude` are the same command); the minimize button (top right) or Esc collapses it to a small bar, click the bar to expand |
 | `/ai <text>` | send from the normal chat box (`/wow-ai <text>` is the same). `/ai` is a full alias, so `/ai agent grok` or `/ai cd realms` work too; a message that merely starts with a command word, like `/ai help me with this macro` or `/ai delete the unused imports`, is still sent as a message because the rest of the line doesn't fit that command |
-| `/r <text>` | replies to the agent when it was the last to message you; otherwise the normal whisper reply |
+| `/wow-ai reply on\|off` | `/r <text>` replies to the agent when it was the last to message you, otherwise the normal whisper reply. Off by default: hooking the chat box taints everything sent from it, so protected commands (`/tar`, `/focus`, `/cast`) are blocked and, inside battlegrounds, all chat (`/s`, `/i`, `/raid`). Turning it off gives `/r` back to whispers at once; `/tar` and battleground chat work again after a `/reload`. The `[reply]` link and `/ai <text>` work either way |
+| `/wow-ai settings` | the settings panel (also the gear in the title bar): game context, `/r`, replies in the game chat, sound, highlight colour, window, text and icon size, how replies arrive, and What's new |
 | `/wow-ai new [name]` | new chat = new agent session. Unnamed chats take their title from your first message |
 | `/wow-ai chat <n\|name>` | switch chats (or click the left panel; right-click a row for Rename, Folder and Agent, its trash can deletes it) |
 | `/wow-ai agent [claude\|codex\|grok\|agy\|hermes]` | which agent this chat talks to; no name shows the current one and the bridge's default, `default` goes back to the bridge's. A chat that changes agent starts a fresh session with it |
@@ -201,7 +225,7 @@ The keys you are most likely to touch. Every key, flag and environment variable 
 | `maxParallel` | how many chats may run an agent at once (default 3) |
 | `gameContext` | `false` never tells the agent about your character, whatever the addon sends (default `true`) |
 | `primerFile` | the addon/macro primer appended with the context (default `docs/WOW-ADDON-PRIMER.md`; `""` = none) |
-| `capture.processName` | the game exe without `.exe` (`WowB` for Forever); set by `setup.js` |
+| `capture.processName` | the game exe without `.exe` (`Wow` for Forever); set by `setup.js` |
 | `capture.keepComposited`, `capture.windowName` | Linux: keep the compositor drawing the game window (if the probe sees black), or find the window by title |
 | `slots`, `actMax`, `presenceMax` | pool sizes; must match the constants at the top of `WoWAI.lua` if you change them |
 | `timeoutMs` | kill a run that takes longer than this (default 30 min) |
@@ -209,7 +233,7 @@ The keys you are most likely to touch. Every key, flag and environment variable 
 ## Troubleshooting
 
 - **Connect says "No answer from the bridge" / light stays red** — is the bridge running? Is the game window on screen and not minimized? Exclusive fullscreen blocks capture. `bridge.log` shows `strip #N` when a message is decoded and `strip seen but rejected: ...` when one is misread.
-- **Linux: `bridge.log` keeps saying `waiting for WowB window`** — the game isn't running or its window has another name: set `capture.processName` to the exe name, or `capture.windowName` to part of the window title. On Wayland the capture can't see other windows; use an X11 session.
+- **Linux: `bridge.log` keeps saying `waiting for Wow window`** — the game isn't running or its window has another name: set `capture.processName` to the exe name, or `capture.windowName` to part of the window title. On Wayland the capture can't see other windows; use an X11 session.
 - **Linux: `npm run probe` shows a black or stale picture** — the compositor is letting the game present on its own. Try `"keepComposited": true` under `capture`, then windowed mode, then `nvidia-settings -a AllowFlipping=0` on NVIDIA; `/wow-ai mode reload` works without any capture.
 - **No herb/ore pins after `/wow-ai map ore`** — `/wow-ai map` says whether the `WoWAI_Nodes` data addon is installed; pins show on zone maps only, and with `filter skill` only what your skill can gather.
 - **The reply says "X is not installed on the bridge PC"** — the bridge's banner shows where it looked for each agent. Install the CLI, or put the full path of its executable in `agents.<id>.path` in `bridge/config.json` and restart the bridge.

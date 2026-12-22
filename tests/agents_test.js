@@ -35,7 +35,15 @@ test('Claude Code: headless stream-json with the allowlist, resume and system pr
     '--allowedTools', 'WebSearch', 'Bash(git:*)', '--model', 'opus', '--resume', 'sess-1', '--append-system-prompt', SYS]);
   const bare = A.AGENTS.claude.args({ cfg: {}, resume: '', system: '', cwd: 'C:\\p' });
   assert.deepEqual(bare, ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']);
-  assert.deepEqual(A.AGENTS.claude.input({ prompt: 'hi', system: SYS, systemShort: 'x', resume: '' }), { stdin: 'hi' });
+  assert.deepEqual(A.AGENTS.claude.input({ prompt: 'hi', system: SYS, systemShort: 'x', context: 'Character: A', resume: '' }), { stdin: 'hi' },
+    'a new session has the context in its system prompt');
+  // A resumed session keeps the system prompt it began with, so the context of now rides on the message.
+  const CTX = 'Character: Testchar, level 43\nQuest log (id, * = ready to turn in): 739,208*';
+  const resumed = A.AGENTS.claude.input({ prompt: 'hi', system: SYS, systemShort: 'x', context: CTX, resume: 'sess-1' }).stdin;
+  assert.equal(resumed, A.contextUpdate(CTX) + 'hi');
+  assert.ok(resumed.includes('\n' + CTX + '\n[End of context]\n\nhi') && resumed.includes('replaces the older copy'));
+  assert.ok(!resumed.includes('TL;DR'), 'the context alone: the reply format is in the system prompt already');
+  assert.deepEqual(A.AGENTS.claude.input({ prompt: 'hi', context: '', resume: 'sess-1' }), { stdin: 'hi' }, 'context off: nothing added');
   const env = A.AGENTS.claude.env({ CLAUDECODE: '1', PATH: 'x' });
   assert.equal(env.CLAUDECODE, undefined);
   assert.equal(env.PATH, 'x');

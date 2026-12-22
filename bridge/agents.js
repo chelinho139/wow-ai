@@ -339,6 +339,15 @@ function contextBlock(text) {
   return `[Context from the WoW AI bridge, not written by the user]\n${text}\n[End of context]\n\n`;
 }
 
+// Claude Code keeps the system prompt a session started with: on --resume a new
+// --append-system-prompt is ignored (seen on 2.1.337), so a chat would know the
+// character only as it was when the chat began. A resumed session therefore gets
+// the current game context (the context alone: the reply format and the primer
+// are in its system prompt already) on top of the message.
+function contextUpdate(text) {
+  return `[Game context from the WoW AI bridge as of this message, not written by the user. It replaces the older copy in your instructions and in earlier messages]\n${text}\n[End of context]\n\n`;
+}
+
 const AGENTS = {
   claude: {
     name: 'Claude',
@@ -357,9 +366,10 @@ const AGENTS = {
       if (system) a.push('--append-system-prompt', system);
       return a.concat(Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []);
     },
-    input: ({ prompt, images }) => {
+    input: ({ prompt, images, resume, context }) => {
       const attached = images && images.length ? `\n\nAttached screenshots: ${images.join(', ')} — read them with your Read tool` : '';
-      return { stdin: prompt + attached };
+      const now = resume && String(context || '').trim();
+      return { stdin: (now ? contextUpdate(now) : '') + prompt + attached };
     },
     env: (env) => { delete env.CLAUDECODE; return env; }, // a bridge started from inside Claude Code can still launch it
     parser: claudeParser,
@@ -599,7 +609,7 @@ function resolveCommand(id, cfg = {}) {
 
 module.exports = {
   AGENTS, DEFAULT_AGENT, agentIds, normalizeAgent, displayName, agentConfig,
-  grokRules, snippet, contextBlock,
+  grokRules, snippet, contextBlock, contextUpdate,
   claudeParser, codexParser, grokParser, agyParser, hermesParser, codexItemLine, grokCall, grokRefusal, shellInner,
   resolveCommand, unwrapShim, nativeNextTo,
 };

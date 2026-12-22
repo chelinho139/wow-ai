@@ -45,6 +45,10 @@ function Methods.IsShown(self) return self.shown end
 function Methods.IsVisible(self) return self.shown end
 function Methods.SetText(self, t) self.text = t; table.insert(STUB.texts, tostring(t)) end
 function Methods.GetText(self) return self.text or "" end
+function Methods.SetChecked(self, v) self.checked = v and true or false end
+function Methods.GetChecked(self) return self.checked or false end
+function Methods.SetValue(self, v) self.value = v end
+function Methods.GetValue(self) return self.value end
 function Methods.GetName(self) return self.name end
 function Methods.GetParent(self) return self.parent end
 function Methods.GetWidth(self) return self.width or 400 end
@@ -103,9 +107,29 @@ function Methods.SetHyperlink(self, link)
 	end
 end
 
+-- The frame templates the client ships, and the children the addon reaches for
+-- on each. A test empties STUB.templates to get the client that has none.
+STUB.templates = {
+	ButtonFrameTemplate = true, InsetFrameTemplate = true, BackdropTemplate = true,
+	UIPanelButtonTemplate = true, UIPanelCloseButton = true, UICheckButtonTemplate = true, OptionsSliderTemplate = true,
+}
+C_XMLUtil = { GetTemplateInfo = function(name) return STUB.templates[name] and { type = "Frame" } or nil end }
+
 function CreateFrame(kind, name, parent, template)
 	local f = NewObject(kind, name, parent)
 	f.template = template
+	if template == "ButtonFrameTemplate" then
+		f.CloseButton = NewObject("Button", nil, f)
+		f.TitleContainer = NewObject("Frame", nil, f)
+		f.TitleContainer.TitleText = NewObject("FontString", nil, f)
+		f.PortraitContainer = NewObject("Frame", nil, f)
+		f.PortraitContainer.portrait = NewObject("Texture", nil, f)
+		f.Inset = NewObject("Frame", nil, f)
+	elseif template == "UICheckButtonTemplate" then
+		f.Text = NewObject("FontString", nil, f)
+	elseif template == "OptionsSliderTemplate" then
+		f.Text, f.Low, f.High = NewObject("FontString", nil, f), NewObject("FontString", nil, f), NewObject("FontString", nil, f)
+	end
 	table.insert(STUB.frames, f)
 	return f
 end
