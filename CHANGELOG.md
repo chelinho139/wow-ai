@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- The sound-file signals (reply ready, message received, live action count, the bridge's 30-second presence beat) had never worked on WoW: Forever: the client reports an empty `.wav` as playable, so the addon's self-test turned them off and every reply waited for the next scheduled slot check. The client only plays a file that was on disk when the game started, plays it while it is on disk, and keeps it playable until a restart once it has played. So the bridge now keeps every signal file on disk while the game is closed, moves them all aside into `WoWAI/parked/` once the game is up, writes one back to raise it, and puts them back when the game exits (`bridge/signals.js`). The capture names each game session for this (process id and start time on Windows, the window's process on Linux; macOS doesn't yet, so it keeps working without the signals). The addon asks about no file until a slot written since this login says the files are armed, tests them with `ctl/off.wav` and an alternating `ctl/on-N.wav`, and doesn't trust a file a record's slot number already used this session. `/wow-ai diag` says whether the bridge armed the files. Found, with the first fix, by the author of [#15](https://github.com/chelinho139/wow-ai/pull/15).
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

@@ -30,6 +30,7 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const P = require('./protocol'); // the pure protocol code, unit-tested in tests/bridge_test.js
 const A = require('./agents');   // how each agent is launched and read, unit-tested in tests/agents_test.js
+const S = require('./signals');  // the sound-file signal channel, unit-tested in tests/signals_test.js
 
 const HERE = __dirname;
 const CONFIG_FILE = path.join(HERE, 'config.json');
@@ -218,7 +219,7 @@ function log(...parts) {
   try { fs.appendFileSync(LOG_FILE, line + '\n'); } catch {}
 }
 
-const { pad3, chatKey, sessKey, SILENT_WAV, jobsFromStrip } = P;
+const { pad3, chatKey, sessKey, jobsFromStrip } = P;
 const slotNumber = id => P.slotNumber(id, SLOTS);
 const alreadyHandled = job => P.alreadyHandled(state, job);
 const markHandled = job => P.markHandled(state, job);
@@ -293,7 +294,8 @@ function takeMapCommands(job, text) {
 // Slot file / Inbox.lua body: see protocol.luaTable.
 function slotFile(globalName, records, urgent = true) {
   const map = Date.now() < mapShareUntil && (urgent || mapLuaSize() <= MAP_PROGRESS_MAX) ? state.map : null;
-  return P.luaTable(globalName, records, { cwd: DEFAULT_CWD, restore: pendingRestore, agent: DEFAULT_AGENT, agents: A.agentIds(), map, version: VERSION });
+  const sig = globalName === 'WoWAI_SlotData' ? signals.forSlot() : null;
+  return P.luaTable(globalName, records, { cwd: DEFAULT_CWD, restore: pendingRestore, agent: DEFAULT_AGENT, agents: A.agentIds(), map, version: VERSION, signals: sig });
 }
 
 function addonInstalled() {
@@ -341,56 +343,34 @@ function publish(key, record, urgent) {
   else if (!publishTimer) publishTimer = setTimeout(() => { publishTimer = null; publishNow(false); }, wait);
 }
 
-// "On" is a valid .wav, "off" is NO FILE. An empty file used to mean off, but
-// this client reports a 0-byte file as playable (verified in game: missing ->
-// willPlay=nil, empty/garbage/truncated/valid -> true), so presence/absence is
-// the only discriminator that actually works. It holds on every platform.
-function setSignalFile(file, on) {
-  try {
-    if (on) atomicWrite(file, SILENT_WAV);
-    else fs.rmSync(file, { force: true });
-  } catch {}
-}
+// The sound-file channel (bridge/signals.js): every file is on disk while the game
+// is closed, moved aside ("armed") once the game is up, and written again to raise
+// a signal. A file raised and read is spent until the game restarts. It follows
+// the game the capture is attached to, and writes nothing without one.
+const ACT_MAX = cfg.actMax || 60;
+const PRESENCE_MAX = cfg.presenceMax || 2000;
+const signals = S.channel({
+  root: path.join(cfg.addonDir, 'WoWAI'),
+  layout: { slots: SLOTS, actMax: ACT_MAX, presenceMax: PRESENCE_MAX },
+  load: () => state.signals || {},
+  save: (v) => { state.signals = v; delete state.presence; saveState(); },
+  log,
+});
 
-function signal(kind, id, on) {
-  setSignalFile(path.join(cfg.addonDir, 'WoWAI', kind, pad3(slotNumber(id)) + '.wav'), on);
-}
+function signal(kind, id, on) { signals.signal(kind, slotNumber(id), on); }
 
-// Heartbeat: act/NNN/kk.wav flips valid for the k-th action of message NNN. The
+// Heartbeat: act/NNN/kk.wav is raised for the k-th action of message NNN. The
 // game polls the next one for free, so it can show "12 actions, last one 5 s ago"
 // without spending a reply slot.
-const ACT_MAX = cfg.actMax || 60;
-function actFile(id, k) {
-  return path.join(cfg.addonDir, 'WoWAI', 'act', pad3(slotNumber(id)), String(k).padStart(2, '0') + '.wav');
-}
-function resetBeats(id) {
-  for (let k = 1; k <= ACT_MAX; k++) setSignalFile(actFile(id, k), false);
-}
+function resetBeats(id) { signals.resetBeats(slotNumber(id)); }
 function beat(job) {
   job.beats = (job.beats || 0) + 1;
-  if (job.beats > ACT_MAX) return;
-  try { atomicWrite(actFile(job.id, job.beats), SILENT_WAV); } catch {}
+  signals.beat(slotNumber(job.id), job.beats);
 }
 
-// Presence: every 30 s flip the next presence/NNNN.wav valid so the game can tell
-// the bridge is alive without spending a slot. The counter persists across
-// restarts so a filename is never reused while the game is still running; the
-// files just ahead of the counter are kept empty so the game can't run ahead.
-const PRESENCE_MAX = cfg.presenceMax || 2000;
-function presenceFile(k) {
-  return path.join(cfg.addonDir, 'WoWAI', 'presence', String(k).padStart(4, '0') + '.wav');
-}
-function presenceBeat() {
-  if (!fs.existsSync(path.join(cfg.addonDir, 'WoWAI', 'presence'))) return;
-  state.presence = ((state.presence || 0) % PRESENCE_MAX) + 1;
-  const k = state.presence;
-  setSignalFile(presenceFile(k), true);
-  for (let j = 1; j <= 50; j++) {
-    const n = ((k - 1 + j) % PRESENCE_MAX) + 1;
-    setSignalFile(presenceFile(n), false);
-  }
-  saveState();
-}
+// Presence: every 30 s the next presence/NNNN.wav is raised so the game can tell
+// the bridge is alive without spending a slot.
+function presenceBeat() { signals.presenceBeat(); }
 
 // ---------------------------------------------------------------------------
 // Inputs
@@ -776,10 +756,12 @@ function startCapture() {
   rl.on('line', (line) => {
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
+    if (typeof ev.game === 'string') signals.onGame(ev.game);
     if (ev.info) { log('capture:', ev.info); return; }
     if (ev.warn) { log('capture:', ev.warn); return; }
     if (ev.error) { log('capture error:', ev.error); return; }
     if (typeof ev.id === 'number') {
+      signals.onStrip();
       const jobs = jobsFromStrip(ev.id, ev.text);
       log(`strip #${ev.id}: ${jobs.length} message(s)`);
       for (const job of jobs) submit(job);

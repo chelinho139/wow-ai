@@ -1,6 +1,6 @@
 // Live bridge test in a scratch sandbox: fake AddOns dir with a 5-slot pool, then
 // `node bridge.js --inject "..."` runs a real headless agent and must publish the
-// reply into every slot, Inbox.lua, and flip the signal / heartbeat files.
+// reply into every slot and Inbox.lua, and leave the signal files alone (no game).
 // Needs that agent's CLI installed and logged in. Claude by default:
 //   node tests/inject_test.js [--agent claude|codex|grok]
 'use strict';
@@ -13,7 +13,7 @@ const SRC = path.join(__dirname, '..', 'bridge');
 fs.rmSync(S, { recursive: true, force: true });
 fs.mkdirSync(path.join(S, 'addons', 'WoWAI'), { recursive: true });
 fs.mkdirSync(path.join(S, 'proj'), { recursive: true });
-for (const f of ['bridge.js', 'protocol.js', 'agents.js', 'install-slots.js', 'capture.ps1']) fs.copyFileSync(path.join(SRC, f), path.join(S, f));
+for (const f of ['bridge.js', 'protocol.js', 'agents.js', 'signals.js', 'install-slots.js', 'capture.ps1']) fs.copyFileSync(path.join(SRC, f), path.join(S, f));
 const agentIdx = process.argv.indexOf('--agent');
 const agent = agentIdx >= 0 ? process.argv[agentIdx + 1] : 'claude';
 fs.writeFileSync(path.join(S, 'addons', 'WoWAI', 'WoWAI.toc'), '## Interface: 16001\n');
@@ -64,8 +64,12 @@ const inbox = readLua(cfg.inboxFile, 'WoWAI_Inbox');
 const ir = (inbox.replies || [])[0] || {};
 console.log(`Inbox.lua: id=${ir.id} status=${ir.status} text=${JSON.stringify(ir.text)}`);
 ok = ok && ir.text === 'PONG';
-const size = f => fs.statSync(path.join(S, 'addons', 'WoWAI', f)).size;
-console.log(`sig/001.wav=${size('sig/001.wav')}B  ack/001.wav=${size('ack/001.wav')}B  sig/002.wav=${size('sig/002.wav')}B  act/001/01.wav=${size('act/001/01.wav')}B`);
-ok = ok && size('sig/001.wav') > 40 && size('ack/001.wav') > 40 && size('sig/002.wav') === 0 && size('act/001/01.wav') > 40;
+// No game, no signal files: the bridge only writes them while armed for a game
+// session (tests/signals_test.js), so a run without one leaves setup's files as
+// they were, ready for the next game start.
+const W = path.join(S, 'addons', 'WoWAI');
+const size = f => fs.existsSync(path.join(W, f)) ? fs.statSync(path.join(W, f)).size : -1;
+console.log(`sig/001.wav=${size('sig/001.wav')}B  ack/001.wav=${size('ack/001.wav')}B  act/001/01.wav=${size('act/001/01.wav')}B  parked=${fs.existsSync(path.join(W, 'parked'))}`);
+ok = ok && size('sig/001.wav') === 0 && size('ack/001.wav') === 0 && size('act/001/01.wav') === 0 && !fs.existsSync(path.join(W, 'parked'));
 console.log(ok ? '>>> INJECT TEST PASS' : '>>> INJECT TEST FAIL');
 process.exit(ok ? 0 : 1);

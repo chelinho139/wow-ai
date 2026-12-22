@@ -15,6 +15,7 @@ bridge/               the companion process (Node.js, no runtime dependencies)
   protocol.js           pure functions: strip records, slot files, folders, dedup
   agents.js             one entry per agent (Claude, Codex, Grok, Antigravity, Hermes): command line, prompt delivery, stream parser
   capture.ps1           screen capture and strip decoder (PowerShell)
+  signals.js            the sound-file signal files: arming them per game session, raising, putting back
   install-slots.js      creates the slot addons and signal files
   supervisor.js         restarts bridge.js on crash; the `wow-ai` command
   config.example.json   template setup.js copies to config.json
@@ -45,6 +46,7 @@ To try changes in the game, run `node setup.js` (it re-copies the addon into `In
 | `node tests/order_check.js` | The addon parses as Lua 5.1 and no top-level `local` is used before it is declared. |
 | `node --test tests/addon_test.js` | The real addon in a Lua VM with a stub client (`tests/wow_stub.lua`): login, hello, a message decoded off the strip, a slot reply, Allow, `/wow-ai reset`, restore, chat commands, minimize, reload mode. |
 | `node --test tests/bridge_test.js` | `bridge/protocol.js`: strip records, flags (including `agent=`), the SavedVariables outbox, folder resolution, permission rules, dedup and pruning. |
+| `node --test tests/signals_test.js` | `bridge/signals.js` on real files in a temp folder: arming moves every signal folder aside and writes its ON self-test file, restoring brings the full set back, and the channel follows the game the capture reports (nothing written before a strip, one arm per game session, put back 15 s after the game is gone, a new game while armed for another). |
 | `node --test tests/agents_test.js` | `bridge/agents.js`: the command line built for each agent and permission mode, the prompt delivery (stdin, prompt file, context block), a sample of each CLI's real stream (Claude stream-json, Codex `exec --json`, Grok streaming-json, agy stream-json, Hermes plain text) read back into progress lines, session id, denials and reply, and the unwrapping of npm's Windows launchers. |
 | `node --test tests/restore_test.js` | Slot files are valid Lua and read back field by field, including a restore bundle. |
 | `node --test tests/map_test.js` | The map protocol in `protocol.js`: command validation and sanitizing, versioned application and budgets, ```` ```wowmap ```` blocks and map files, and the `map` table in slot files read back in a Lua VM. |

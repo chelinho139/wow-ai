@@ -82,19 +82,35 @@ The addon loads a fresh slot on a schedule after each send (5, 10, 16, 24, 34, 4
 
 The same content is written to `WoWAI/Inbox.lua`, which the game reads on `/reload` — the fallback path and the only path in `mode reload`.
 
-## Signals: the empty-wav trick
+## Signals: the sound-file channel
 
-`PlaySoundFile(path)` returns whether the file will play. An empty file won't; a valid one will; a file that has never been loaded is read fresh. So a pre-made empty `.wav` is a one-shot flag the bridge can raise at any time and the addon can poll for free:
+`PlaySoundFile(path)` returns whether the file would play, which lets the addon poll a file for free. Measured on the Forever client for Windows, what it reports follows four rules:
+
+- a file can only ever play if it was on disk when the game started (one created later never plays until a restart);
+- such a file plays while it is on disk, and not while it is gone;
+- once it has played, it stays playable until the game restarts, even after it is deleted;
+- what is in it doesn't matter: an empty file plays.
+
+So each file is a one-shot flag per game session, and only files that were there at launch can be raised. The bridge (`bridge/signals.js`) works within that:
+
+1. **Between game sessions every file is on disk**, so the game knows them all when it starts. `setup.js` creates them, and the bridge creates any that go missing (an addon update replaces the `WoWAI` folder) while the game is closed.
+2. **Once the game is up, the bridge arms them**: on the first strip it reads from a new game session, it moves each signal folder aside into `WoWAI/parked/`, so every file reads as off. Arming is a few folder renames, so it takes milliseconds whatever the file count.
+3. **To raise a signal it writes that file again.** The addon reads it once, and the file stays raised for the rest of the session.
+4. **Once the game has exited** (the capture has found no game for 15 s), the parked folders go back, ready for the next start.
+
+The capture names each game session (on Windows the process id with its start time, on Linux the window's process), so the bridge arms once per game session, survives its own restarts in the middle of one, and notices a session that ended while it wasn't running. The macOS capture doesn't name sessions yet, so on macOS the bridge never arms and the addon works without the channel.
 
 | Files | Raised when |
 |---|---|
 | `sig/NNN.wav` | reply NNN is ready → load a slot now instead of waiting for the schedule |
 | `ack/NNN.wav` | the bridge received message NNN → take it off the strip |
 | `act/NNN/kk.wav` | the agent's k-th action on message NNN → live "14 actions, last 6 s ago" without spending a slot |
-| `presence/kkkk.wav` | every 30 s while the bridge runs → the status light; the bridge keeps the 50 files ahead of its counter empty so the addon can't run ahead |
-| `ctl/empty.wav`, `ctl/valid.wav` | never change; at login the addon checks that empty reads as unplayable and valid as playable, and disables the whole mechanism if not |
+| `presence/kkkk.wav` | every 30 s while the bridge runs, counting from 1 in each game session → the status light; after the last one (about 16 hours) the addon falls back to slot checks |
+| `ctl/off.wav`, `ctl/on-0.wav`, `ctl/on-1.wav` | the self-test: `off` is moved aside when arming and never written again; `on-0` or `on-1` (alternating with each arm) is written right after |
 
-`NNN = ((id − 1) mod 200) + 1`. A raised file stays playable for the rest of the client process even if the bridge empties it again, so every consumer treats an unexpected "already valid" as unreliable and falls back to slot polling. With the sound channel off, the addon still works: replies come from the scheduled slot polls, and while idle it spends one slot every 10 minutes to keep the status light honest. The light's timing follows the mode: with beats the bridge is heard from every 30 s, so 90 s of silence is "stale" and 5 minutes is "down"; without them the only evidence is that 10-minute idle poll, so the windows are 12 and 22 minutes instead (`/wow-ai diag` shows which mode is active). Some clients report an empty file as playable — the self-test catches that and the addon runs in this slot-only mode for the whole session.
+`NNN = ((id − 1) mod 200) + 1`. **The addon asks about no file until the bridge has armed them.** The slot files carry the arm (`signals = { id, on, presence }`), and only a slot written since this login counts: one left from the last session would have the addon ask about files that are all still on disk, and each would read as raised for the whole session. On a new arm the addon runs its self-test: `ctl/off.wav` must read off and the `on` file the slot names must read on. Since that file alternates, a game started while the files were still armed (the session before ended while the bridge wasn't running) fails the test instead of passing on a file the last session wrote. A record whose `ack` or `sig` file already reads as raised when it goes up (its slot number was used earlier this session; ids wrap every 200) doesn't trust that file, and as a last guard a signal that turns out to carry nothing turns the signals off for the session.
+
+With the sound channel off, the addon still works: replies come from the scheduled slot polls, and while idle it spends one slot every 10 minutes to keep the status light honest. The light's timing follows the mode: with beats the bridge is heard from every 30 s, so 90 s of silence is "stale" and 5 minutes is "down"; without them the only evidence is that 10-minute idle poll, so the windows are 12 and 22 minutes instead (`/wow-ai diag` shows which mode is active and why).
 
 ## Bridge
 
@@ -127,7 +143,8 @@ The same content is written to `WoWAI/Inbox.lua`, which the game reads on `/relo
 
 - The client's saved-data wipe (observed on the beta) is outside the addon's control; recovery depends on the bridge having been running.
 - 200 slots per UI session. Each reply costs one slot when the readiness signal works, about four otherwise; `/wow-ai reload` resets the pool.
-- A raised signal file stays "valid" in the client until a full restart, so slot numbers that wrap around (every 200 messages) lose the cheap signals until then. Self-detected.
+- A raised signal file stays raised in the client until a full restart, so slot numbers that wrap around (every 200 messages) lose the cheap signals until then. Self-detected.
+- A game session started while the signal files were armed (the last session ended without the bridge running) runs without the channel; it comes back from the next start.
 - Message capacity ≈ 3.2 KB per send; longer text is refused with a hint.
 - Replies are published in full (a ~3 KB message can produce a 60 KB reply; that is fine for a slot file). The bridge-side transcript keeps the first 4000 characters of each message, and a restore sends back the last 40 messages per chat at 2000 characters each.
 - Windows, Linux with the game under Wine on X11 (see [INSTALL-LINUX.md](INSTALL-LINUX.md)), or macOS with a native client (README, "macOS (native client)"; contributed and tested live by its author).
