@@ -4,6 +4,46 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- A new window, drawn with the game's own art in the manner of [WhisperMessenger](https://github.com/F0rty-Tw0/WhisperMessenger)'s Native WoW HUD (MIT; its line icons are in `addon/WoWAI/Media` with its licence): Blizzard's portrait window with the open chat's icon in the corner and its title, agent and folder beside it, sunken panels for the chat list and the transcript, message bubbles with the tooltip border (yours on the right in the highlight colour, the agent's on the left), red panel buttons, and a message box with a send icon. A client without those frame templates gets a plain dark version of the same layout. `addon/WoWAI/Skin.lua` holds the colours and the pieces.
+- Every chat wears an icon, one of the game's own item and spell icons. The addon picks one from the words of the first message (English and Spanish); the agent then names the kind that fits in its first reply (an `ICON: <kind>` line the bridge takes off the reply, asked for on new sessions only). Right-click a chat and pick **Icon...**, or click the picture in the corner, to choose one by hand.
+- A settings panel behind the gear in the title bar (`/wow-ai settings`): game context, `/r` to the agent, the long chat box, replies in the game chat, sound and the on-screen notice (both new), highlight colour, window size, text size, chat icon size, and how replies arrive. Its **What's new** page lists what changed since 0.5.0 and opens by itself once after an update.
+- While the bridge has not been seen, the transcript gives way to a card that says what the bridge is and the three steps that start it, with Connect on it.
+- The bridge puts its version in every slot file, and the addon says so when it differs from its own, in the status line, once in the game chat and under Settings > Connection, with what to run: CurseForge updates the addon but not the bridge.
+
+### Changed
+
+- The chat list shows each chat's last message and how long ago it was, with the unread count as a pill; the trash can appears while the mouse is on the row.
+- Clear, Resend and Reload sit at the right end of the status line, above the message box.
+- The title bar's X hides the window completely, as the mini bar's X does; the dash minimizes, as Esc does.
+- `setup.js` copies the addon's `Media` folder too.
+
+## [0.5.2] - 2026-12-06
+
+### Changed
+
+- The game context cap goes from 900 to 1400 bytes: the talent tree added in 0.5.1 names every talent, which left little room for the quest log. When a context is still over the cap, the talents are sent as tree totals (`Fire 31 / Frost 2`) before anything else is cut.
+
+### Fixed
+
+- Claude chats knew the character only as it was when the chat was created: level, zone, position, talents and quest log never updated. Claude Code ignores a new system prompt on a resumed session, so the bridge now puts the current game context at the top of each message to a resumed Claude session. Codex and Hermes already got it that way.
+- The byte cap on the game context cut at a byte, so it could halve the last quest id or a multibyte character (an accented guild or zone name) and send invalid UTF-8. The context is now kept line by line in its existing order: the first line that cannot fit, and every line after it, is dropped, except that the quest log and professions are cut after their last complete entry instead. The format of the context is unchanged.
+- Text in non-Latin scripts was cut through the middle of a letter. The automatic chat title capitalized its first byte, which the client's `string.upper` garbles when it belongs to a multibyte letter (a Russian first message gave "□де у меня"); now the whole first letter is capitalized, which the client handles ("где" gives "ГДЕ"). Chat titles and names keep 24 characters instead of 24 bytes, and link tooltips and the `/wow-ai echo short` preview are cut on a whole character.
+
+## [0.5.1] - 2026-12-06
+
+### Changed
+
+- `/r` to the agent is now opt-in: `/wow-ai reply on`. The hook replaced the chat edit boxes' `ProcessChatType`, `SendMessage` and `SendText`, which tainted every line sent from the chat box: protected slash commands (`/tar`) were forbidden ([#29](https://github.com/chelinho139/wow-ai/issues/29)), and inside battlegrounds Forever blocked `SendChatMessage` itself, so `/s`, `/i` and `/raid` all failed with "Interface action failed because of an AddOn". An install that used `/r` this way is told once, with its next reply, that `/r` is the whisper reply again, and turns it back on with the command; `/ai <text>` and the `[reply]` link need no hook. `/wow-ai reply off` gives `/r` back to whispers at once; the chat box stays hooked until a `/reload`.
+
+### Fixed
+
+- Talents in the game context on the Forever client: its talents are a trait tree (`C_Traits`), so the context now lists each tree with its points and the talents bought in it, top of the tree first (for example `Fire 29 (Accelerant 5/5, Ignite 5/5, ...) / Frost 2 (Precision 2/3)`). Ranks the game grants for free are not counted as points. Clients without trait talents still get the classic talent tabs.
+- The character line no longer reads `Name on , level 40` when the client reports an empty realm name, as Forever does.
+
 ## [0.5.0] - 2026-11-04
 
 ### Added
@@ -83,7 +123,10 @@ First public release.
 - `setup.js` installer: finds the client, copies the addon, writes `config.json`, builds the slot pool.
 - Test suite: addon in a Lua VM with a stub client, protocol unit tests, slot-file round trip, codec-to-decoder round trip, and a live inject test.
 
-[Unreleased]: https://github.com/chelinho139/wow-ai/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/chelinho139/wow-ai/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/chelinho139/wow-ai/compare/v0.5.2...v0.6.0
+[0.5.2]: https://github.com/chelinho139/wow-ai/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/chelinho139/wow-ai/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/chelinho139/wow-ai/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/chelinho139/wow-ai/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/chelinho139/wow-ai/releases/tag/v0.3.0
