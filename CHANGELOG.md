@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux: the capture works on a Wayland session, with the game under XWayland (Steam/Proton, or Wine). Rootless XWayland refuses reads from the root window, so every frame failed; the capture now reads the game window's own contents when the root can't be read. Under Proton the window is found with `"windowName": "World of Warcraft"`. Contributed and tested on Arch with Proton 10 by its author ([#33](https://github.com/chelinho139/wow-ai/pull/33)).
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
