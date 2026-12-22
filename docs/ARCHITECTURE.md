@@ -50,7 +50,7 @@ session \x1F chat \x1F id \x1F cwd \x1F flags \x1F name \x1F [context \x1F] text
 
 - `session` — a random token generated when the addon's saved data is created. Message ids restart if the client wipes saved data; the bridge dedups on `(session, id)`.
 - `flags` — `n` = start a fresh agent session; `h` = hello (announce the session token, no prompt); `d` = the chat was deleted in game: drop its transcript and agent session, no prompt (the addon keeps the id in `db.forget` and resends it with each hello until the bridge acks); `c` = a game-context field sits between `name` and `text`; `allow=Rule1,Rule2` = add permission rules before running; `agent=codex` = run this chat with that agent instead of the bridge's default (absent for chats on the default). The reload outbox stores the allow list as hex text separated by `US`, so `/reload` preserves the same permission grant.
-- `context` — only present with the `c` flag (so a separator inside the text can't be mistaken for it): a few lines about the game, character, zone, map coordinates, money, talents, professions and quest log ids (`WoWAI.GameContext()`, capped at 900 bytes; since coordinates change as you move, most messages sent after walking somewhere carry a fresh copy). Every hello carries it (empty when `/wow-ai context off`); a message carries it only when it differs from the last version the bridge acknowledged, and only if it fits next to the text.
+- `context` — only present with the `c` flag (so a separator inside the text can't be mistaken for it): a few lines about the game, character, zone, map coordinates, money, talents, professions and quest log ids (`WoWAI.GameContext()`, capped at 1400 bytes: over that, the talents shrink to tree totals, then the quest log and professions lose whole entries from the end, never half of one; since coordinates change as you move, most messages sent after walking somewhere carry a fresh copy). Every hello carries it (empty when `/wow-ai context off`); a message carries it only when it differs from the last version the bridge acknowledged, and only if it fits next to the text.
 - `text` — the message. Item, spell and quest links the player shift-clicked in (`|Hitem:2140:…|h[Fine Longsword]|h`) are expanded before sending: `[Fine Longsword]` stays in the text and the link's tooltip, read off a hidden `GameTooltip` via `SetHyperlink`, is appended in a `--- Linked from the game ---` block.
 
 The strip stays up until the bridge acknowledges the message (see signals) or 40 s pass, then it is re-shown up to three times before the addon gives up on pixels and arms the reload fallback for that message.
@@ -68,12 +68,15 @@ The bridge doesn't know which slot the game will load next, so every publish wri
 ```lua
 WoWAI_SlotData = {
   ts = "...", now = <bridge epoch seconds>, cwd = "<the bridge's default folder>",
+  version = "0.6.0",   -- the bridge's own (package.json); the addon says so in game when it differs from its .toc
   agent = "claude", agents = { "claude", "codex", "grok", "agy", "hermes" },   -- the default agent, and the ones the bridge knows
-  replies = { { chat = "...", id = 12, status = "working"|"done"|"error", text = "...", cwd = "...", session = "<agent session id>", agent = "codex", denied = { "WebSearch" }, macros = { { name = "Charge", body = "#showtooltip\n/cast Charge", icon = nil, char = false, risky = false } } }, … },
+  replies = { { chat = "...", id = 12, status = "working"|"done"|"error", text = "...", cwd = "...", session = "<agent session id>", agent = "codex", icon = "fishing", denied = { "WebSearch" }, macros = { { name = "Charge", body = "#showtooltip\n/cast Charge", icon = nil, char = false, risky = false } } }, … },
   map = { epoch = "...", version = 3, layers = { … } },  -- the agent's map layers (docs/MAP.md): for a while after they change and after every hello
   restore = { token = "...", chats = { … } },   -- only right after a saved-data reset
 }
 ```
+
+`icon` is the kind of icon the chat should wear (the keys of `ICON_KINDS` in `protocol.js` and `Skin.lua`): a new session is asked to end its first reply with an `ICON: <kind>` line, which `protocol.splitIcon` takes off before the summary is split out. The addon keeps an icon the player picked by hand.
 
 The addon loads a fresh slot on a schedule after each send (5, 10, 16, 24, 34, 46, 60, 80, 100, 130, 160, 200, 240, 300 s, then every 60 s) or immediately when the readiness signal fires. A slot poll matches replies by `(chat, id)` against each chat's pending message. `now` lets the addon know when the bridge last wrote anything (the two clocks are the same machine).
 
