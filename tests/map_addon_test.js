@@ -215,3 +215,54 @@ test('/wow-ai map hide, show, nav and stop', () => {
   assert.equal(vm.evaluate('WoWAINavigator.shown'), 'false');
   vm.run('SlashCmdList.WOWAIMAP("")'); // status never errors
 });
+
+// OpenMap's API as the tests need it: Loch Modan (1432) spans u .2-.3, v .3-.4 of
+// the stitched world and Dun Morogh (1426) u .1-.2, v .3-.4, a map C_Map can't
+// place on Loch Modan in this stub.
+const OPENMAP = `
+local RECTS = { [1432] = { 0.2, 0.3, 0.3, 0.4 }, [1426] = { 0.1, 0.2, 0.3, 0.4 } }
+OM = { stitched = true, top = 2083, callbacks = {} }
+OpenMapAPI = {
+  IsStitched = function() return OM.stitched end,
+  ArtTopLevel = function() return OM.top end,
+  WorldFromMap = function(m, x, y) local r = RECTS[m]; if r then return r[1] + x * (r[2] - r[1]), r[3] + y * (r[4] - r[3]) end end,
+  MapFromWorld = function(m, u, v) local r = RECTS[m]; if r then return (u - r[1]) / (r[2] - r[1]), (v - r[3]) / (r[4] - r[3]) end end,
+  RegisterCallback = function(owner, event, fn) OM.callbacks[event] = fn end,
+}`;
+
+const overlayLevel = (vm) => vm.num('WorldMapFrame:GetCanvas().children[#WorldMapFrame:GetCanvas().children]:GetFrameLevel()');
+
+test('OpenMap: the overlay goes above its stitched art, after combat when the map opens in one', () => {
+  const vm = newVM();
+  vm.run(`WoWAIMap.Sync(${LAYER})`);
+  vm.run('WoWAIMap.Refresh()');
+  const plain = overlayLevel(vm); // no OpenMap: the level set up at login stays
+  vm.run(OPENMAP);
+  vm.run('OM.top = ' + (plain + 83) + '; WoWAIMap.Refresh()');
+  assert.equal(overlayLevel(vm), plain + 85);
+  // OpenMap rebuilt its art higher while in combat: the level waits for the fight to end.
+  vm.run('OM.top = ' + (plain + 300) + '; InCombatLockdown = function() return true end; WoWAIMap.Refresh()');
+  assert.equal(overlayLevel(vm), plain + 85);
+  vm.run('InCombatLockdown = function() return false end; STUB.FireEvent("PLAYER_REGEN_ENABLED")');
+  assert.equal(overlayLevel(vm), plain + 302);
+  // Never lowered: art under the overlay leaves it where it is.
+  vm.run('OM.top = 10; WoWAIMap.Refresh()');
+  assert.equal(overlayLevel(vm), plain + 302);
+});
+
+test('OpenMap stitched: points past the map underneath are drawn where OpenMap puts them', () => {
+  const vm = newVM();
+  const layer = `{ epoch = "e1", version = 1, layers = { { name = "walk", title = "Walk", ordered = true, points = {
+    { 1432, 50, 50, "1. Thelsamar", "poi" }, { 1426, 50, 50, "2. Kharanos", "poi" } } } } }`;
+  vm.run(`WoWAIMap.Sync(${layer})`);
+  vm.run('WoWAIMap.Refresh()');
+  assert.deepEqual(shownPins(vm), ['500,350,1,Walk']); // Blizzard's map: Dun Morogh isn't on Loch Modan's
+  vm.run(OPENMAP);
+  vm.run('WoWAIMap.Refresh()');
+  // Kharanos is one Loch Modan width to the west: x = -0.5 of a 1000x700 canvas.
+  assert.deepEqual(shownPins(vm), ['500,350,1,Walk', '-500,350,2,Walk']);
+  assert.equal(vm.num('#WorldMapFrame:GetCanvas().children[#WorldMapFrame:GetCanvas().children].textures'), 1); // the line between them
+  // Back to Blizzard's own map: OpenMap says so, and the point outside the zone goes.
+  vm.run('OM.stitched = false; OM.callbacks.OpenMap_StitchedChanged("OpenMap_StitchedChanged", false)');
+  assert.deepEqual(shownPins(vm), ['500,350,1,Walk']);
+});
