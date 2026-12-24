@@ -265,8 +265,59 @@ local function DrawNodes(mapID, scale)
 	end
 end
 
+-- OpenMap (a seamless world map, OpenMapAPI) draws its stitched art on the same
+-- canvas, up to the frame level OpenMapAPI.ArtTopLevel() gives, and shows the
+-- world past the map underneath.
+
+-- OpenMap's API while its stitched map is the one shown, else nil.
+local function Stitched()
+	local api = OpenMapAPI
+	if type(api) == "table" and Try(api.IsStitched) then return api end
+end
+
+-- The overlay goes above OpenMap's art, or the art covers every pin. OpenMap
+-- builds the art after our setup, so this is checked on each refresh. A frame
+-- level on the map can't change in combat: that waits for PLAYER_REGEN_ENABLED.
+local raiseAfterCombat
+local function RaiseOverlay()
+	local api = OpenMapAPI
+	local top = type(api) == "table" and Try(api.ArtTopLevel)
+	if type(top) ~= "number" or overlay:GetFrameLevel() > top then return end
+	if InCombatLockdown() then raiseAfterCombat = true return end
+	overlay:SetFrameLevel(top + 2)
+end
+
+local openMapHooked
+local function HookOpenMap()
+	local api = OpenMapAPI
+	if openMapHooked or type(api) ~= "table" or type(api.RegisterCallback) ~= "function" then return end
+	openMapHooked = true
+	-- Switching between OpenMap's map and Blizzard's changes where the points go.
+	Try(api.RegisterCallback, M, "OpenMap_StitchedChanged", function() M.Refresh() end)
+end
+
+-- Where a point falls on mapID (0-1), and whether to draw it there when that is
+-- outside 0-1: on OpenMap's stitched map the world past mapID is on screen too
+-- (the map's view clips what isn't), so a point anywhere on it is drawn, placed
+-- as OpenMap places its own art.
+local function Placer(mapID)
+	local api = Stitched()
+	return function(pointMap, x, y)
+		if api then
+			local u, v = Try(api.WorldFromMap, pointMap, x, y)
+			local mx, my
+			if type(u) == "number" then mx, my = Try(api.MapFromWorld, mapID, u, v) end
+			if type(mx) == "number" and type(my) == "number" then return mx, my, true end
+		end
+		local px, py = Project(pointMap, x, y, mapID)
+		return px, py, false
+	end
+end
+
 function M.Refresh()
 	if not overlay or not WorldMapFrame:IsShown() then return end
+	HookOpenMap()
+	RaiseOverlay()
 	for i = 1, pinCount do pins[i]:Hide() end
 	for i = 1, lineCount do lines[i]:Hide() end
 	for i = 1, nodeCount do nodePins[i]:Hide() end
@@ -277,12 +328,13 @@ function M.Refresh()
 	overlay.drawnScale = CanvasScale()
 	DrawNodes(mapID, scale)
 	local nav = DB().nav
+	local place = Placer(mapID)
 	for _, l in ipairs(Layers()) do
 		if not mdb.hidden[l.name] then
 			local prev, first
 			for i, p in ipairs(l.points) do
-				local x, y = Project(p[1], p[2] / 100, p[3] / 100, mapID)
-				local inside = x and x >= 0 and x <= 1 and y >= 0 and y <= 1
+				local x, y, anywhere = place(p[1], p[2] / 100, p[3] / 100)
+				local inside = x and (anywhere or (x >= 0 and x <= 1 and y >= 0 and y <= 1))
 				if inside then
 					local color = KIND_COLOR[p[5]] or KIND_COLOR.poi
 					if l.ordered and prev then AddLine(prev[1], prev[2], x, y, color, 2.5 * scale) end
@@ -541,6 +593,7 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("SKILL_LINES_CHANGED")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" and (arg1 == ADDON_NAME or arg1 == "Blizzard_WorldMap") then
 		DB()
@@ -551,5 +604,10 @@ ev:SetScript("OnEvent", function(_, event, arg1)
 		M.UpdateNavigator()
 	elseif event == "SKILL_LINES_CHANGED" then
 		M.Refresh()
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		if raiseAfterCombat then
+			raiseAfterCombat = nil
+			M.Refresh()
+		end
 	end
 end)

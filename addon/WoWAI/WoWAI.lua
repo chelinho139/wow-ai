@@ -502,13 +502,25 @@ end
 -- Signals and slots (in)
 ---------------------------------------------------------------------------
 
--- Optional cheap poll: an empty .wav won't play, a valid one will. The bridge
--- fills sig/NNN.wav when reply NNN is ready. Self-disables if it misbehaves.
+-- Optional cheap poll: whether PlaySoundFile would play a .wav the bridge writes
+-- (sig/NNN.wav when reply NNN is ready, ack/, act/, presence/). This client only
+-- plays a file that was on disk when the game started, plays it while it is on
+-- disk, keeps it playable until the game restarts once it has played, and plays
+-- an empty file too. So the bridge keeps every file on disk between game
+-- sessions, moves them all aside once the game is up ("arms" them) and writes one
+-- back to raise it; each file is one signal per game session (bridge/signals.js).
+-- Nothing is asked about until a slot written since this login says the files
+-- are armed: asking about a file still on disk would make it read as raised for
+-- the rest of the session. Self-disables if it misbehaves.
 local signalAvailable = type(PlaySoundFile) == "function"
 local signalStats = { checks = 0, hits = 0, lastHit = nil }
 
-local function SoundValid(path)
-	if not signalAvailable or not db.settings.signal then return false end
+local function SignalPath(kind, id)
+	return string.format("Interface\\AddOns\\WoWAI\\%s\\%03d.wav", kind, SlotNumber(id))
+end
+
+-- Asks the client, whatever the arming: only the self-test calls this directly.
+local function Playable(path)
 	signalStats.checks = signalStats.checks + 1
 	local ok, willPlay, handle = pcall(PlaySoundFile, path, "Master")
 	if not ok then
@@ -524,9 +536,27 @@ local function SoundValid(path)
 	return willPlay and true or false
 end
 
+local function SoundValid(path)
+	if not run.signalsArmed or not signalAvailable or not db.settings.signal then return false end
+	return Playable(path)
+end
+
 local function CheckSignal(kind, id)
-	if run.signalUnreliable then return false end
-	return SoundValid(string.format("Interface\\AddOns\\WoWAI\\%s\\%03d.wav", kind, SlotNumber(id)))
+	if run.signalUnreliable or (run.spent and run.spent[kind .. id]) then return false end
+	return SoundValid(SignalPath(kind, id))
+end
+
+-- A record about to go up: if a file it will be signalled through already reads
+-- as raised, an earlier record with the same slot number used it this game
+-- session (ids wrap at SLOT_COUNT), and it would answer at once. Not trusted for
+-- this record, which then waits for its slot checks instead.
+local function NoteSpent(id)
+	for _, kind in ipairs({ "ack", "sig" }) do
+		if SoundValid(SignalPath(kind, id)) then
+			run.spent = run.spent or {}
+			run.spent[kind .. id] = true
+		end
+	end
 end
 
 -- Heartbeat: the bridge flips act/NNN/kk.wav for the k-th action of message NNN.
@@ -581,24 +611,28 @@ local function FindPresenceHead()
 	return lo
 end
 
+-- Whether the 30-second presence beats can reach us: the files armed for this
+-- game session and the self-test passed, and beats left (a session has
+-- PRESENCE_MAX, about 16 hours). When they can't (or signal checks are turned
+-- off), the only evidence of the bridge is a slot read: the idle poll below and
+-- the replies themselves.
+local function PresenceWorks()
+	return signalAvailable and db ~= nil and db.settings.signal and run.signalsArmed ~= nil
+		and not (run.presence and run.presence.last >= PRESENCE_MAX)
+end
+
 local function PollPresence()
-	if not signalAvailable or not db.settings.signal then return end
+	if not PresenceWorks() then return end
 	run.presence = run.presence or { last = FindPresenceHead() }
 	local p = run.presence
 	for _ = 1, 3 do
-		local k = (p.last % PRESENCE_MAX) + 1
+		if p.last >= PRESENCE_MAX then break end
+		local k = p.last + 1
 		if not SoundValid(PresencePath(k)) then break end
 		p.last = k
 		p.beats = (p.beats or 0) + 1
 		NotedBridge()
 	end
-end
-
--- Whether the 30-second presence beats can reach us at all. When they can't
--- (self-test failed, or signal checks turned off), the only evidence of the
--- bridge is a slot read: the idle poll below and the replies themselves.
-local function PresenceWorks()
-	return signalAvailable and db ~= nil and db.settings.signal
 end
 
 -- Returns state ("ok" | "stale" | "down" | "unknown"), a color and a description.
@@ -727,24 +761,45 @@ function WoWAI.UpdateConnect()
 	end
 end
 
--- Prove the sound-file trick actually distinguishes empty from valid files on this
--- client before trusting it for presence, heartbeats and readiness signals.
-local function SelfTestSignals()
+-- Prove the channel works this game session before trusting it for presence,
+-- heartbeats and readiness signals: ctl/off.wav, moved aside when the bridge
+-- armed the files, must read as off, and ctl/on-N.wav, written right after,
+-- as on. Which ON file alternates with each arm, so a game started while the
+-- files were still armed (not put back since the last session) fails here.
+local function SelfTestSignals(on)
+	signalAvailable = type(PlaySoundFile) == "function"
 	if not signalAvailable then
 		signalStats.selftest = "PlaySoundFile missing"
 		return
 	end
-	local emptyLooksValid = SoundValid("Interface\\AddOns\\WoWAI\\ctl\\empty.wav")
-	local validLooksValid = SoundValid("Interface\\AddOns\\WoWAI\\ctl\\valid.wav")
-	if emptyLooksValid then
+	local offPlays = Playable("Interface\\AddOns\\WoWAI\\ctl\\off.wav")
+	local onPlays = signalAvailable and Playable(string.format("Interface\\AddOns\\WoWAI\\ctl\\on-%d.wav", on))
+	if not signalAvailable then
+		signalStats.selftest = "PlaySoundFile failed"
+	elseif offPlays then
 		signalAvailable = false
-		signalStats.selftest = "an empty file reports as playable"
-	elseif not validLooksValid then
+		signalStats.selftest = "a file the bridge moved aside still reports as playable"
+	elseif not onPlays then
 		signalAvailable = false
-		signalStats.selftest = "a valid file reports as unplayable (files not indexed? restart WoW)"
+		signalStats.selftest = "a file the bridge wrote reports as unplayable: were the files there when the game started? Quit the game with the bridge running, then start it again"
 	else
 		signalStats.selftest = "passed"
 	end
+end
+
+-- A slot saying the bridge armed the files for this game session. Only a slot
+-- written since this login counts: one left from an earlier session, read
+-- before the bridge has seen this one, would have us ask about files that are
+-- all still on disk.
+local function NoteSignals(data)
+	local s = type(data) == "table" and data.signals
+	if type(s) ~= "table" or type(s.id) ~= "string" or s.id == "" or s.id == run.signalsArmed then return end
+	if type(data.now) ~= "number" or data.now < (run.loginAt or 0) then return end
+	if not db.settings.signal then return end
+	run.signalsArmed = s.id
+	run.spent = nil
+	run.presence = type(s.presence) == "number" and { last = s.presence } or nil
+	SelfTestSignals(tonumber(s.on) or 0)
 end
 
 local function ActivityLine(chat)
@@ -897,6 +952,7 @@ local function TryLoadSlot(why)
 		NotedBridge(GetTime() - (time() - data.now))
 	end
 	if type(data) == "table" and type(data.cwd) == "string" and data.cwd ~= "" then run.bridgeCwd = data.cwd end
+	NoteSignals(data)
 	NoteBridgeVersion(data)
 	if type(data) == "table" then
 		if type(data.agent) == "string" and data.agent ~= "" then run.bridgeAgent = data.agent end
@@ -1500,6 +1556,7 @@ function WoWAI.Send(text, allow)
 
 	if db.settings.mode == "pixel" then
 		run.outbound[id] = { chat = c.id, cwd = c.cwd, flags = flags, name = c.name, text = text, ctx = ctx, sentAt = GetTime() }
+		NoteSpent(id)
 		run.sentAt = GetTime()
 		run.polls = 0
 		StartActivity(c, id)
@@ -1523,6 +1580,7 @@ local function SendForget(chatId)
 	local info = db.forget[chatId] or {}
 	db.lastSeq = db.lastSeq + 1
 	run.outbound[db.lastSeq] = { chat = chatId, cwd = info.cwd or "", flags = "d", name = info.name or "", text = "", sentAt = GetTime(), forget = chatId }
+	NoteSpent(db.lastSeq)
 	RefreshStrip()
 end
 
@@ -1546,6 +1604,7 @@ function WoWAI.SayHello()
 	local c = ActiveChat()
 	local ctx = db.settings.context and WoWAI.GameContext() or ""
 	run.outbound[db.lastSeq] = { chat = c and c.id or "", cwd = c and c.cwd or "", flags = "h", name = c and c.name or "", text = "", ctx = ctx, sentAt = now, hello = true }
+	NoteSpent(db.lastSeq)
 	run.helloPollAt = now + 5
 	-- Deletions the bridge never confirmed ride along with the hello.
 	for id in pairs(db.forget) do SendForget(id) end
@@ -3545,7 +3604,8 @@ SlashCmdList["WOWAI"] = function(msg)
 			if not C_AddOns.IsAddOnLoaded(SlotName(i)) then free = free + 1 end
 		end
 		local lines = {
-			"sound channel: " .. (signalAvailable and "usable" or "UNUSABLE") .. " (self-test: " .. tostring(signalStats.selftest) .. ")" .. (signalStats.error and (" error: " .. signalStats.error) or ""),
+			"sound channel: " .. (not signalAvailable and "UNUSABLE" or run.signalsArmed and "usable" or "not armed yet") .. " (self-test: " .. tostring(signalStats.selftest) .. ")" .. (signalStats.error and (" error: " .. signalStats.error) or ""),
+			"armed by the bridge this session: " .. (run.signalsArmed and ("yes (" .. run.signalsArmed .. ")") or "no"),
 			"signal setting: " .. tostring(s.signal) .. ", marked unreliable this session: " .. tostring(run.signalUnreliable or false),
 			"sound checks: " .. signalStats.checks .. ", valid hits: " .. signalStats.hits .. (signalStats.lastHit and (", last hit " .. FmtDur(GetTime() - signalStats.lastHit) .. " ago") or ""),
 			"slot polls this session: " .. (run.polls or 0) .. ", free slots: " .. free .. "/" .. SLOT_COUNT,
@@ -3985,8 +4045,8 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 	elseif event == "PLAYER_LOGIN" then
 		if not db then InitDB() end
 		BuildUI()
-		run = { outbound = {} }
-		SelfTestSignals()
+		run = { outbound = {}, loginAt = time() }
+		signalStats.selftest = "waiting for the bridge to arm the files"
 		ProcessInbox()
 		if AnyPending() then
 			-- Still waiting after a reload: resume polling with a fresh slot pool.

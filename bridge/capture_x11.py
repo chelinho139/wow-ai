@@ -282,6 +282,7 @@ A_CLIENT_LIST = X.XInternAtom(dpy, b"_NET_CLIENT_LIST", 0)
 A_WINDOW = X.XInternAtom(dpy, b"WINDOW", 0)
 A_CARDINAL = X.XInternAtom(dpy, b"CARDINAL", 0)
 A_BYPASS = X.XInternAtom(dpy, b"_NET_WM_BYPASS_COMPOSITOR", 0)
+A_PID = X.XInternAtom(dpy, b"_NET_WM_PID", 0)
 ZPIXMAP, ALL_PLANES, IS_VIEWABLE = 2, 0xFFFFFFFF, 2
 
 
@@ -295,6 +296,26 @@ def client_list():
     wins = [arr[i] for i in range(n.value)]
     X.XFree(data)
     return wins
+
+
+def window_pid(w):
+    """The process that owns window w (_NET_WM_PID, which Wine sets), or None."""
+    typ, fmt = Atom(), ctypes.c_int()
+    n, rest, data = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p()
+    before = x_errors[0]
+    if X.XGetWindowProperty(dpy, w, A_PID, 0, 1, 0, A_CARDINAL, ctypes.byref(typ), ctypes.byref(fmt),
+                            ctypes.byref(n), ctypes.byref(rest), ctypes.byref(data)) != 0 or not data:
+        return None
+    pid = ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0] if n.value and x_errors[0] == before else None
+    X.XFree(data)
+    return pid
+
+
+def game_id(w):
+    """Names this run of the game for the bridge, which arms the signal files once per
+    game session: the owning process, so a window the game remakes is the same game."""
+    pid = window_pid(w)
+    return "x11:pid:%d" % pid if pid else "x11:win:0x%x" % w
 
 
 def attrs(w):
@@ -449,13 +470,14 @@ def run():
         if win is None:
             win = find_window()
             if win is None:
-                emit({"info": "waiting for %s window" % (args.window_name or args.process_name)})
+                emit({"info": "waiting for %s window" % (args.window_name or args.process_name), "game": ""})
                 time.sleep(3)
                 continue
             if args.keep_composited:
                 keep_composited(win)
             a = attrs(win)
-            emit({"info": "attached to window 0x%x (%dx%d)" % (win, a.width if a else 0, a.height if a else 0)})
+            emit({"info": "attached to window 0x%x (%dx%d)" % (win, a.width if a else 0, a.height if a else 0),
+                  "game": game_id(win)})
         g = grab(win)
         if g is None:
             if attrs(win) is None:  # destroyed: look for it again
