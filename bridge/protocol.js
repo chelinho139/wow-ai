@@ -346,8 +346,12 @@ function luaTable(globalName, records, opts = {}) {
     `\tcwd = ${luaStr(opts.cwd || '')},`,
     `\tagent = ${luaStr(opts.agent || '')},`,
     `\tagents = { ${agents.map(luaStr).join(', ')} },`,
-    '\treplies = {',
   ];
+  // The sound-file channel armed for this game session (bridge/signals.js): its id,
+  // which ON self-test file was written, and the presence beats raised so far.
+  const sig = opts.signals;
+  if (sig && sig.id) lines.push(`\tsignals = { id = ${luaStr(sig.id)}, on = ${Number(sig.on) || 0}, presence = ${Number(sig.presence) || 0} },`);
+  lines.push('\treplies = {');
   for (const r of records) {
     lines.push('\t\t{');
     lines.push(`\t\t\tchat = ${luaStr(r.chat || '')},`);

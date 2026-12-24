@@ -1291,3 +1291,97 @@ test('after an update the game chat points at What\u2019s new, and the settings 
   login(fresh);
   assert.ok(!fresh.evaluate('table.concat(STUB.prints, "\\n")').includes('updated to'));
 });
+
+// The sound-file channel (bridge/signals.js): the addon asks the client about no
+// file until a slot written since this login says the bridge armed them, then
+// runs its self-test on ctl/off.wav (must be off) and ctl/on-N.wav (must be on).
+const SND = (rel) => `Interface\\\\AddOns\\\\WoWAI\\\\${rel.replace(/\//g, '\\\\')}`;
+function watchSounds(vm) {
+  vm.run('STUB.asked = {}; local play = PlaySoundFile; PlaySoundFile = function(p, ...) table.insert(STUB.asked, p); return play(p, ...) end');
+}
+const asked = (vm) => vm.evaluate('table.concat(STUB.asked, "|")');
+function diag(vm) {
+  vm.run('SlashCmdList.WOWAI("diag")');
+  return vm.evaluate('(function() for _, c in ipairs(WoWAIDB.chats) do if c.id == WoWAIDB.activeChat then return c.history[#c.history].text end end end)()');
+}
+
+test('sound channel: nothing is asked before the bridge arms the files, and a stale arm is ignored', () => {
+  const vm = newVM();
+  watchSounds(vm);
+  login(vm);
+  vm.run('STUB.RunTimers()'); // the hello goes up
+  // A slot left from the last game session still names its arm: ignored.
+  nextSlot(vm, '{ now = time() - 300, cwd = "", replies = {}, signals = { id = "old", on = 0, presence = 12 } }');
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick(); STUB.Tick()');
+  assert.equal(asked(vm), '', 'no file asked about');
+  assert.match(diag(vm), /sound channel: not armed yet/);
+  // While unarmed the light allows for the idle poll, as without the channel.
+  vm.run('STUB.now = STUB.now + 200; STUB.Tick()');
+  assert.equal(asked(vm), '');
+  // The bridge arms for this session (on-1) and says so in a fresh slot.
+  vm.run(`STUB.sounds["${SND('ctl/on-1.wav')}"] = true`);
+  nextSlot(vm, '{ now = time(), cwd = "", replies = {}, signals = { id = "tok", on = 1, presence = 2 } }');
+  vm.run('WoWAI.Connect(); STUB.now = STUB.now + 6; STUB.Tick()');
+  vm.run('STUB.Tick()'); // presence is polled at the start of each tick
+  const a = asked(vm).split('|');
+  assert.deepEqual(a.slice(0, 2), [SND('ctl/off.wav').replace(/\\\\/g, '\\'), SND('ctl/on-1.wav').replace(/\\\\/g, '\\')]);
+  assert.match(diag(vm), /sound channel: usable \(self-test: passed\)/);
+  assert.match(diag(vm), /armed by the bridge this session: yes \(tok\)/);
+  // Presence starts after the beats the bridge has already raised.
+  assert.ok(a.includes(SND('presence/0003.wav').replace(/\\\\/g, '\\')), 'polls the 3rd presence file');
+  assert.ok(!a.includes(SND('presence/0001.wav').replace(/\\\\/g, '\\')));
+  vm.run(`STUB.sounds["${SND('presence/0003.wav')}"] = true; STUB.Tick()`);
+  assert.match(diag(vm), /presence: head at 3, beats seen: 1/);
+});
+
+test('sound channel: an ON file that does not play (files missing at game start) turns it off for the session', () => {
+  const vm = newVM();
+  watchSounds(vm);
+  login(vm);
+  vm.run('STUB.RunTimers()');
+  nextSlot(vm, '{ now = time(), cwd = "", replies = {}, signals = { id = "tok", on = 0, presence = 0 } }');
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.match(diag(vm), /UNUSABLE \(self-test: a file the bridge wrote reports as unplayable/);
+  const before = vm.num('#STUB.asked');
+  vm.run('STUB.now = STUB.now + 60; STUB.Tick(); STUB.Tick()');
+  assert.equal(vm.num('#STUB.asked'), before, 'nothing more asked');
+  // And a file moved aside that still plays fails it too.
+  const vm2 = newVM();
+  login(vm2);
+  vm2.run('STUB.RunTimers()');
+  vm2.run(`STUB.sounds["${SND('ctl/off.wav')}"] = true; STUB.sounds["${SND('ctl/on-0.wav')}"] = true`);
+  nextSlot(vm2, '{ now = time(), cwd = "", replies = {}, signals = { id = "tok", on = 0, presence = 0 } }');
+  vm2.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.match(diag(vm2), /UNUSABLE \(self-test: a file the bridge moved aside still reports as playable\)/);
+});
+
+test('sound channel: a reply signal is followed, and a file already used this session is not trusted', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('STUB.RunTimers()');
+  vm.run(`STUB.sounds["${SND('ctl/on-1.wav')}"] = true`);
+  nextSlot(vm, '{ now = time(), cwd = "", replies = {}, signals = { id = "tok", on = 1, presence = 0 } }');
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.match(diag(vm), /self-test: passed/);
+  vm.run('STUB.loads = 0; STUB.onLoadAddOn = function() STUB.loads = STUB.loads + 1; WoWAI_SlotData = { now = time(), cwd = "", replies = {} } end');
+  // The next message's sig file already plays: an earlier message with the same
+  // slot number raised it this session.
+  const next = vm.num('WoWAIDB.lastSeq') + 1;
+  const slot = String(((next - 1) % 200) + 1).padStart(3, '0');
+  vm.run(`STUB.sounds["${SND('sig/' + slot + '.wav')}"] = true`);
+  vm.run('WoWAI.Toggle(true); WoWAIInput:SetText("hi"); WoWAI.SendFromInput()');
+  assert.equal(vm.num('WoWAIDB.chats[1].pendingId'), next);
+  vm.run('STUB.now = STUB.now + 1; STUB.Tick(); STUB.Tick()');
+  assert.equal(vm.num('STUB.loads'), 0, 'no slot spent on a stale signal');
+  assert.match(diag(vm), /marked unreliable this session: false/);
+  // The message after it has a fresh file: its signal loads a slot at once.
+  vm.run('STUB.sounds = {}; STUB.sounds["Interface\\\\AddOns\\\\WoWAI\\\\ctl\\\\on-1.wav"] = true');
+  vm.run(`WoWAI_SlotData = nil; STUB.onLoadAddOn = function() STUB.loads = STUB.loads + 1; WoWAI_SlotData = { now = time(), cwd = "", replies = { { chat = WoWAIDB.chats[1].id, id = ${next}, status = "done", text = "hello", cwd = "", session = "s" } } } end`);
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()'); // the scheduled poll picks up the reply
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null);
+  const second = vm.num('WoWAIDB.lastSeq') + 1;
+  vm.run('WoWAIInput:SetText("again"); WoWAI.SendFromInput(); STUB.loads = 0');
+  assert.equal(vm.num('WoWAIDB.chats[1].pendingId'), second);
+  vm.run(`STUB.sounds["${SND('sig/' + String(((second - 1) % 200) + 1).padStart(3, '0') + '.wav')}"] = true; STUB.now = STUB.now + 1; STUB.Tick()`);
+  assert.equal(vm.num('STUB.loads'), 1, 'the signal loaded a slot');
+});

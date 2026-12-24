@@ -98,6 +98,14 @@ test('splitSummary takes the last TL;DR block for the game chat and keeps the wh
   assert.equal((lua.match(/summary = /g) || []).length, 1);
 });
 
+test('slot files say the sound-file channel is armed only when it is', () => {
+  const armed = P.luaTable('WoWAI_SlotData', [], { signals: { id: 'ab12', on: 1, presence: 7 } });
+  assert.ok(armed.includes('signals = { id = "ab12", on = 1, presence = 7 },'));
+  assert.ok(armed.indexOf('signals = ') < armed.indexOf('replies = {'));
+  assert.ok(!P.luaTable('WoWAI_SlotData', []).includes('signals'));
+  assert.ok(!P.luaTable('WoWAI_SlotData', [], { signals: null }).includes('signals'));
+});
+
 test('the shipped primer exists, mentions the essentials, and stays small enough to send on every run', () => {
   const fs = require('fs');
   const primer = fs.readFileSync(path.join(__dirname, '..', 'docs', 'WOW-ADDON-PRIMER.md'), 'utf8');

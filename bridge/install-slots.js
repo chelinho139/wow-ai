@@ -6,6 +6,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const S = require('./signals');
 
 const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
 const addons = cfg.addonDir;
@@ -41,22 +42,19 @@ for (let i = 1; i <= N; i++) {
     '',
   ].join('\n'));
   ensure(path.join(dir, 'Inbox.lua'), 'WoWAI_SlotData = nil\n');
-  ensure(path.join(addons, 'WoWAI', 'sig', String(i).padStart(3, '0') + '.wav'), '');
-  ensure(path.join(addons, 'WoWAI', 'ack', String(i).padStart(3, '0') + '.wav'), '');
-  // Heartbeat files: one per agent action, flipped valid by the bridge as it works.
-  for (let k = 1; k <= ACT; k++) {
-    ensure(path.join(addons, 'WoWAI', 'act', String(i).padStart(3, '0'), String(k).padStart(2, '0') + '.wav'), '');
-  }
 }
 
-// Presence files: the bridge flips one every 30 s so the game can show "connected".
-for (let k = 1; k <= PRESENCE; k++) {
-  ensure(path.join(addons, 'WoWAI', 'presence', String(k).padStart(4, '0') + '.wav'), '');
+// Signal files (bridge/signals.js): all of them on disk, so the game knows them
+// when it starts; the bridge moves them aside once the game is up. Folders a
+// bridge left armed (parked/) go back first. Run with the game closed.
+const root = path.join(addons, 'WoWAI');
+S.restore(root);
+const signals = S.ensure(root, S.files({ slots: N, actMax: ACT, presenceMax: PRESENCE }));
+made += signals.made;
+// The self-test files of older versions.
+for (const old of ['absent.wav', 'empty.wav', 'valid.wav']) {
+  try { fs.rmSync(path.join(root, 'ctl', old), { force: true }); } catch {}
 }
-
-// Control files for the addon's self-test: one always empty, one always valid.
-ensure(path.join(addons, 'WoWAI', 'ctl', 'empty.wav'), '');
-ensure(path.join(addons, 'WoWAI', 'ctl', 'valid.wav'), require('./protocol').SILENT_WAV);
 
 console.log(`slots: ${N}  files created: ${made}  already present: ${kept}`);
 if (made > 0) console.log('Now fully quit and relaunch WoW so it sees the new files.');

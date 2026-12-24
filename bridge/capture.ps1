@@ -105,11 +105,15 @@ while ($true) {
       $_.MainWindowHandle -ne 0 -and (-not $ClientFolder -or -not $_.Path -or (Split-Path -Leaf (Split-Path -Parent $_.Path)) -eq $ClientFolder)
     } | Select-Object -First 1
     if (-not $proc) {
-      Emit @{ info = "waiting for $ProcessName window$(if ($ClientFolder) { " in $ClientFolder" })" }
+      Emit @{ info = "waiting for $ProcessName window$(if ($ClientFolder) { " in $ClientFolder" })"; game = "" }
       Start-Sleep -Seconds 3
       continue
     }
-    Emit @{ info = "attached to '$($proc.MainWindowTitle)' (pid $($proc.Id))" }
+    # `game` names this run of the game (a pid can come back; with its start time it
+    # can't): the bridge arms the signal files once per game session.
+    $started = 0
+    try { $started = $proc.StartTime.ToUniversalTime().Ticks } catch {}
+    Emit @{ info = "attached to '$($proc.MainWindowTitle)' (pid $($proc.Id))"; game = "win:$($proc.Id):$started" }
   }
   $hwnd = $proc.MainWindowHandle
   if ([CapWin]::IsIconic($hwnd)) { Start-Sleep -Milliseconds 1000; continue }
