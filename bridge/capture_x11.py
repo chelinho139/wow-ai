@@ -370,11 +370,23 @@ def mask_shift(mask):
     return s, (mask >> s) if mask else 1
 
 
-def grab(w):
-    """Capture the strip region of window w from the root window (what is on screen)."""
-    a = attrs(w)
-    if not a or a.map_state != IS_VIEWABLE:
+def destroy_image(img):
+    ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(XImage))(img.contents.destroy_image)(img)
+
+
+def get_image(drawable, x, y, gw, gh):
+    """An XImage of a rectangle of drawable, or None when the server refuses it."""
+    before = x_errors[0]
+    img = X.XGetImage(dpy, drawable, x, y, gw, gh, ALL_PLANES, ZPIXMAP)
+    X.XSync(dpy, 0)
+    if img and x_errors[0] != before:
+        destroy_image(img)
         return None
+    return img or None
+
+
+def grab_root(w, a):
+    """The strip region of window w as it is on screen, read from the root window."""
     rx, ry, child = ctypes.c_int(), ctypes.c_int(), Window()
     before = x_errors[0]
     X.XTranslateCoordinates(dpy, w, root, 0, 0, ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(child))
@@ -386,10 +398,30 @@ def grab(w):
     gh = min(H + SLACK, a.height, ra.height - y0)
     if gw <= 0 or gh <= 0:
         return None
-    img = X.XGetImage(dpy, root, x0, y0, gw, gh, ALL_PLANES, ZPIXMAP)
-    X.XSync(dpy, 0)
-    if not img or x_errors[0] != before:
+    return get_image(root, x0, y0, gw, gh)
+
+
+# Rootless XWayland (a Wayland session, as under Steam/Proton) refuses reads from the
+# root window but still serves the game window's own contents. Once the root fails and
+# the window works, the window is read directly, so a frame costs no refused request;
+# a failed window read goes back to trying the root first.
+from_window = [False]
+
+
+def grab(w):
+    """Capture the strip region of window w: from the root window (what is on screen),
+    or from the window's own contents where the root can't be read."""
+    a = attrs(w)
+    if not a or a.map_state != IS_VIEWABLE:
         return None
+    img = None if from_window[0] else grab_root(w, a)
+    if not img:
+        img = get_image(w, 0, 0, min(W + SLACK, a.width), min(H + SLACK, a.height))
+        if img and not from_window[0]:
+            emit({"info": "the root window can't be read (rootless XWayland?): reading the game window directly"})
+        from_window[0] = bool(img)
+        if not img:
+            return None
     im = img.contents
     try:
         if im.bits_per_pixel not in (24, 32):
@@ -402,8 +434,7 @@ def grab(w):
         chans = [mask_shift(m) for m in (im.red_mask, im.green_mask, im.blue_mask)]
         width, height = im.width, im.height
     finally:
-        destroy = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(XImage))(im.destroy_image)
-        destroy(img)
+        destroy_image(img)
 
     def px(x, y):
         o = y * stride + x * bpp
