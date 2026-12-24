@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- The agent's map pins and routes were invisible with [OpenMap](https://github.com/openmap-world/openmap)'s seamless world map ([#34](https://github.com/chelinho139/wow-ai/issues/34)): the pins were set at a fixed frame level at login, before OpenMap built its map art above it. They now go above the level OpenMap gives (`OpenMapAPI.ArtTopLevel`), checked on each refresh, after combat when the map opens in one. On OpenMap's map a route's stops also show past the zone underneath, placed as OpenMap places its art, so a route across several zones is drawn whole. Cause found and first fix tested by the issue's reporter.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
