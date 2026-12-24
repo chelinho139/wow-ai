@@ -14,7 +14,7 @@ Summary line (the field under the project name):
 
 Chat with the coding agents on your PC (Claude Code, Codex, Grok Build, Antigravity, Hermes) from inside World of Warcraft: Forever. Send a task, keep playing, and get pinged in game when the answer lands. No alt-tabbing, and no /reload per message.
 
-**New in 0.6.0:** a window in the game's own style, an icon on every chat, a settings panel, and a notice when the addon and the bridge are different versions.
+**New in 0.6.1:** replies show up as soon as the agent finishes, with a live action count while it works, and map routes show on OpenMap's seamless world map.
 
 ## What it does
 
@@ -65,31 +65,18 @@ node setup.js
 npm start
 ```
 
-From 0.6.0 the addon tells you in game when the two don't match, with these steps.
+Do this before you start the game, or quit the game completely afterwards and start it again: the bridge's signal files have to be there when the game starts. From 0.6.0 the addon tells you in game when the two halves don't match, with these steps.
 
 **Full guide, Linux and macOS notes, commands and troubleshooting: https://github.com/chelinho139/wow-ai**
 
 ---
 
-## File notes for 0.6.0
+## File notes for 0.6.1
 
-For the changelog box of the 0.6.0 upload. The page's last file is 0.5.0, so this covers 0.5.1 and 0.5.2 too.
+For the changelog box of the 0.6.1 upload.
 
-**0.6.0**
+**0.6.1**
 
-- A new window in the game's own style: the open chat's icon in the corner, a chat list with icons, and message bubbles.
-- Every chat wears an icon that fits what it is about, chosen by the agent in its first reply. Right-click a chat and pick Icon to choose another.
-- A settings panel behind the gear, for what used to be slash commands only, with a What's new page.
-- A clear screen when the bridge is not running, and a notice when the bridge and the addon are different versions.
-- **Update the bridge too:** `git pull`, `node setup.js`, `npm start` in the `wow-ai` folder.
-
-**0.5.2**
-
-- Claude chats see your current level, zone, talents and quests, not the ones from when the chat was created.
-- A long quest log or talent list is no longer cut off in the middle of an entry.
-- Chat titles and names in non-Latin scripts are no longer cut through a letter.
-
-**0.5.1**
-
-- Talents are read from Forever's talent tree, with every talent you bought.
-- `/r` to the agent became opt-in, because it blocked `/tar` and battleground chat. It is under Settings > General.
+- Replies show up as soon as the agent finishes, and the action count moves while it works. Until now a reply waited for the addon's next scheduled check, which could be up to a minute away. Works on Windows and Linux; on macOS replies still come in on the regular checks.
+- The agent's map routes and marks now show on OpenMap's seamless world map, including stops in the next zone.
+- **Update the bridge too:** in the `wow-ai` folder, `git pull`, `node setup.js`, `npm start`. Then quit the game completely and start it again, with the bridge running.

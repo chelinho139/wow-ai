@@ -3658,6 +3658,10 @@ local SETTINGS_NAV_W = 176
 -- What changed, newest first: the "What's new" page. One short line per thing
 -- a player would notice; CHANGELOG.md has the rest.
 local WHATS_NEW = {
+	{ "0.6.1", {
+		"Replies show up as soon as the agent finishes, and the action count moves while it works (Windows and Linux). This needs the 0.6.1 bridge and a full restart of the game after updating it.",
+		"Map routes and marks show on OpenMap's seamless world map, including stops in the next zone.",
+	} },
 	{ "0.6.0", {
 		"A new window in the game's own style: the open chat's icon in the corner, a chat list with icons, and message bubbles.",
 		"Every chat wears an icon that fits what it is about, chosen by the agent in its first reply. Right-click a chat and pick Icon to choose another.",
